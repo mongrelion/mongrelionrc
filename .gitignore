@@ -5,3 +5,12 @@ ergodox/kll
 ergodox/left_kiibohd.dfu.bin
 ergodox/log
 ergodox/right_kiibohd.dfu.bin
+pi/agent/sessions
+pi/agent/auth.json
+
+omp/agent/*.db*
+omp/agent/agent.*
+omp/agent/search-db
+omp/agent/sessions
+omp/logs
+omp/puppeteer

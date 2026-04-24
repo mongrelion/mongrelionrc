@@ -1,0 +1,108 @@
+{
+  "providers": {
+    "corex": {
+      "type": "llama.cpp",
+      "baseUrl": "https://gateway.example.invalid/v1",
+      "apiKey": "empty",
+      "api": "openai-completions",
+      "models": [
+        {
+          "id": "qwen/qwen3.6-35b-a3b",
+          "name": "Qwen3.6 35B A3B",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 204800,
+          "cost": { "input": 0.1625, "output": 1.30, "cacheRead": 0.225, "cacheWrite": 0.225 }
+        },
+        {
+          "id": "qwen/qwen3.5-122b-a10b",
+          "name": "Qwen3.6 122B A10B",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 204800,
+          "cost": { "input": 0.26, "output": 2.08, "cacheRead": 0.3, "cacheWrite": 0.3 }
+        },
+        {
+          "id": "openai/gpt-oss-120b",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 204800,
+          "cost": { "input": 0.039, "output": 0.19, "cacheRead": 0.10, "cacheWrite": 0.10 }
+        }
+      ]
+    },
+    "gateway": {
+      "baseUrl": "https://gateway.example.invalid/v1",
+      "apiKey": "public",
+      "api": "openai-completions",
+      "models": [
+        {
+          "id": "corex/qwen/qwen3.6-35b-a3b",
+          "name": "Qwen3.6 35B A3B",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 204800,
+          "cost": { "input": 0.1625, "output": 1.30, "cacheRead": 0.225, "cacheWrite": 0.225 }
+        },
+        {
+          "id": "corex/qwen/qwen3.5-122b-a10b",
+          "name": "Qwen3.6 122B A10B",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 204800,
+          "cost": { "input": 0.26, "output": 2.08, "cacheRead": 0.3, "cacheWrite": 0.3 }
+        },
+        {
+          "id": "corex/openai/gpt-oss-120b",
+          "name": "GPT-OSS 120B",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 204800,
+          "cost": { "input": 0.039, "output": 0.19, "cacheRead": 0.10, "cacheWrite": 0.10 }
+        }
+      ]
+    },
+    "openrouter": {
+      "baseUrl": "https://openrouter.ai/api/v1",
+      "apiKey": "OPENROUTER_API_KEY",
+      "api": "openai-completions"
+    },
+    "opencode-go": {
+      "baseUrl": "https://opencode.ai/zen/go/v1",
+      "apiKey": "OPENCODE_GO_API_KEY",
+      "api": "openai-completions"
+    },
+    "opencode-zen": {
+      "baseUrl": "https://opencode.ai/zen/v1",
+      "api": "openai-completions",
+      "apiKey": "public",
+      "models": [
+        {
+          "id": "minimax-m2.5-free",
+          "name": "MiniMax M2.5 Free",
+          "reasoning": true,
+          "input": ["text"],
+          "contextWindow": 204800,
+          "maxTokens": 131072,
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 }
+        }
+      ]
+    },
+    "mlx": {
+      "baseUrl": "http://porygon.home.arpa:9393/v1",
+      "api": "openai-completions",
+      "apiKey": "public",
+      "models": [
+        {
+          "id": "mlx-community/Qwen3.6-35B-A3B-8bit",
+          "name": "Qwen3.6 35B-A3B",
+          "reasoning": true,
+          "input": ["text", "image"],
+          "contextWindow": 65536,
+          "maxTokens": 32768,
+          "cost": { "input": 0.1, "output": 0.3, "cacheRead": 0, "cacheWrite": 0 }
+        }
+      ]
+    }
+  }
+}
