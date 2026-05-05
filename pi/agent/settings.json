@@ -1,0 +1,16 @@
+{
+  "lastChangelogVersion": "0.73.0",
+  "defaultThinkingLevel": "high",
+  "compaction": {
+    "enabled": true
+  },
+  "hideThinkingBlock": false,
+  "theme": "dark",
+  "defaultProvider": "corex",
+  "defaultModel": "opencode-go/deepseek-v4-pro",
+  "enabledModels": [
+    "corex/corex/qwen3.6-35b-a3b",
+    "corex/opencode-go/deepseek-v4-flash",
+    "corex/opencode-go/deepseek-v4-pro"
+  ]
+}

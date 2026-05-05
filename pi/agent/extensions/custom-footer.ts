@@ -70,6 +70,27 @@ function sumCost(entries: SessionEntry[]): number {
   return total;
 }
 
+/** Sum input tokens and output tokens across all assistant message entries. */
+function sumInputOutputTokens(entries: SessionEntry[]): { input: number; output: number } {
+  let input = 0;
+  let output = 0;
+  for (const entry of entries) {
+    if (entry.type === "message" && entry.message.role === "assistant") {
+      const msg = entry.message as AssistantMessage;
+      // Only LLM-generated messages carry per-million-rate cost data.
+      input += msg.usage.cost.input ?? 0;
+      output += msg.usage.cost.output ?? 0;
+    }
+  }
+  return { input, output };
+}
+
+/** Compute total cost given summed per-million token counts and model rates. */
+function computeCost({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number },
+                     rates: { input: number; output: number }): number {
+  return (inputTokens / 1_000_000) * rates.input + (outputTokens / 1_000_000) * rates.output;
+}
+
 // ─── Upgrade A: Turn-level timing ──────────────────────────────────
 
 /** Timestamp of the current agent turn start (milliseconds). */
@@ -187,9 +208,18 @@ export default function (pi: ExtensionAPI) {
           else if (contextPercent > 70) contextColorKey = "warning";
           const contextItem = `💬 ${contextLabel}`;
 
-          // 4. Cost (🪙) — always shown
-          const cost = sumCost(entries);
-          const costItem = `🪙 $${cost.toFixed(2)}`;
+          // 4. Cost (🪙)
+          const { inputTokens, outputTokens } = sumInputOutputTokens(entries);
+          const totalCost = sumCost(entries);
+          // Use current model's per-million rates for the breakdown display
+          const modelRates = ctx.model?.cost ?? { input: 0, output: 0 };
+          const computedCost = computeCost({ inputTokens, outputTokens }, modelRates);
+          let costItem: string;
+          if (inputTokens > 0 || outputTokens > 0) {
+            costItem = `🪙 $${computedCost.toFixed(2)} ($${modelRates.input.toFixed(1)} / $${modelRates.output.toFixed(1)})`;
+          } else {
+            costItem = `🪙 $${totalCost.toFixed(2)} ($${modelRates.input.toFixed(1)} / $${modelRates.output.toFixed(1)})`;
+          }
 
           // 5. Turn response time + TPS (⏳) — Upgrade A
           let timeItem: string;
