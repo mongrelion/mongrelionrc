@@ -12,5 +12,6 @@ omp/agent/*.db*
 omp/agent/agent.*
 omp/agent/search-db
 omp/agent/sessions
+omp/agent/terminal-sessions
 omp/logs
 omp/puppeteer
