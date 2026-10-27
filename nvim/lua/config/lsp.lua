@@ -1,6 +1,5 @@
 -- LSP
 local servers = {
-  "cpptools",
   "arduino_language_server",
   "bashls",
   "pyright",
@@ -15,6 +14,10 @@ local servers = {
 for _, server in ipairs(servers) do
   vim.lsp.enable(server)
 end
+
+-- Keep the LSP log from growing without bound (pyright is chatty, and this
+-- file had reached 36 MB). Errors still land in the log, warnings do not.
+vim.lsp.log.set_level('error')
 
 -- Automatically format terraform files on save
 vim.api.nvim_create_autocmd({"BufWritePre"}, {
