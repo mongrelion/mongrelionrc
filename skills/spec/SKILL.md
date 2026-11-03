@@ -36,6 +36,11 @@ This skill guides you through **spec-driven development** where you:
 - Save to: `docs/specs/<feature-name>/SPEC.md`
 - This becomes your single source of truth
 
+### Phase 4: Handover
+> **Handoff to architect**: After the spec file has been created, you ask the user
+> if they are ready to handover the spec to the architect for technical validation
+> and further refinement
+
 ## Spec File Structure
 
 Create specs at `docs/specs/<feature-name>/SPEC.md` with this structure:
@@ -133,6 +138,14 @@ Agent: "I'll create docs/specs/auth-api/SPEC.md with our discussion..."
 
 - **architect**: Use for deep technical design within a stage (pattern selection, DB schemas,
   API design, security architecture). Spec defines *what* and *when*; architect defines *how*.
+
+## Spec Lifecycle
+
+A spec is **temporary**: it is the working document for one piece of work, not a
+permanent fixture. When its implementation is complete, the spec is **archived**
+and removed from the live `docs/specs/` tree, following the repository's
+convention (see its `AGENTS.md`; plan files are deleted rather than archived).
+Do not treat `docs/specs/` as an ever-growing archive.
 
 ## When to Use This Workflow
 
