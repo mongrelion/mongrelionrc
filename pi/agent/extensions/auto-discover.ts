@@ -80,6 +80,11 @@ const KNOWN_MODELS: Record<string, KnownModel> = {
   "opencode-go/grok-4.7": { maxTokens: 500_000 },
   // Qwen-derived entries the gateway lists without any metadata.
   "qwen3.8-flash-next": { reasoning: true },
+  // The gateway's bare `deepseek` alias for `opencode-go/deepseek-v4.1-flash` reports
+  // `capabilities.vision` but omits `capabilities.reasoning`, which would make pi offer
+  // only `off` in /thinking. Verified against the gateway: `thinking: {type: "enabled"}`
+  // yields reasoning tokens (and `disabled` yields none).
+  "deepseek": { reasoning: true },
 };
 
 /** pi's thinking-level vocabulary (`Model.thinkingLevelMap` keys). */
