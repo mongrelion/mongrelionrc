@@ -12,6 +12,18 @@
 --     `context_window` and `max_tokens` the latency dials: measured on the
 --     gateway, roughly 0.5 ms per prompt token (~2000 tok/s prefill) plus
 --     12 ms per generated token (~80 tok/s decode).
+
+-- The endpoint and credentials come from the environment; there is no built-in
+-- default. GW_BASE_URL is the gateway's `/v1` base (e.g. https://<host>/v1)
+-- and GW_API_KEY is the bearer token it requires. Without both, minuet is
+-- left disabled rather than pointing at a stale host.
+local gw_base_url = vim.env.GW_BASE_URL
+local gw_api_key = vim.env.GW_API_KEY
+if not gw_base_url or gw_base_url == '' or not gw_api_key or gw_api_key == '' then
+  return
+end
+local completion_endpoint = gw_base_url:gsub('/+$', '') .. '/completions'
+
 require('minuet').setup {
   provider = 'openai_fim_compatible',
 
@@ -60,12 +72,12 @@ require('minuet').setup {
 
   provider_options = {
     openai_fim_compatible = {
-      -- The gateway needs no auth, but minuet requires a non-empty key and
-      -- only accepts an env var name or a function, never a literal.
-      api_key = function() return 'unused' end,
-      name = 'Gateway',
-      end_point = 'https://gateway.example.invalid/v1/completions',
-      model = 'gateway-qwen3.8-flash-next',
+      -- The gateway authenticates with a bearer token, and minuet requires a
+      -- non-empty key; it accepts an env var name or a function, never a literal.
+      api_key = function() return gw_api_key end,
+      name = 'CoreX',
+      end_point = completion_endpoint,
+      model = 'qwen3.8-flash-next',
       stream = true,
       template = {
         prompt = function(lines_before, lines_after)

@@ -7,11 +7,27 @@ ergodox/log
 ergodox/right_kiibohd.dfu.bin
 pi/agent/sessions
 pi/agent/auth.json
+pi/agent/secrets
+pi/agent/cache
+pi/agent/*.log
 
 omp/agent/*.db*
 omp/agent/agent.*
+omp/agent/cache
 omp/agent/search-db
 omp/agent/sessions
 omp/agent/terminal-sessions
+omp/cache
 omp/logs
 omp/puppeteer
+omp/run
+
+opencode/node_modules
+opencode/package.json
+opencode/package-lock.json
+opencode/bun.lock
+opencode/service.json
+
+pi/agent/models-store.json
+pi/agent/trust.json
+pi/agent/subagent-models.json.bak

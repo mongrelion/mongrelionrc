@@ -1,0 +1,18 @@
+disabledProviders:
+  - llama.cpp
+  - ollama
+  - lm-studio
+statusLine:
+  preset: full
+modelRoles:
+  default: opencode-go/deepseek-v4.1-flash
+  task: corex/opencode-go/deepseek-v4.1-flash:max
+  plan: corex/opencode-go/glm-5.3:max
+hideThinkingBlock: false
+symbolPreset: nerd
+composer:
+  shape: box
+theme:
+  dark: titanium
+  light: light
+setupVersion: 2

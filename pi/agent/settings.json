@@ -1,16 +1,21 @@
 {
-  "lastChangelogVersion": "0.73.0",
+  "lastChangelogVersion": "1.7.0",
   "defaultThinkingLevel": "high",
   "compaction": {
     "enabled": true
   },
-  "hideThinkingBlock": false,
+  "hideThinkingBlock": true,
   "theme": "dark",
+  "defaultTools": [
+    "+codemode"
+  ],
   "defaultProvider": "corex",
-  "defaultModel": "opencode-go/deepseek-v4-pro",
+  "defaultModel": "deepseek",
   "enabledModels": [
-    "corex/corex/qwen3.6-35b-a3b",
-    "corex/opencode-go/deepseek-v4-flash",
-    "corex/opencode-go/deepseek-v4-pro"
+    "corex/deepseek",
+    "corex/glm-5.3",
+    "corex/glm-5.3-flash",
+    "corex/qwen3.8-flash-next",
+    "corex/glm-5.4"
   ]
 }

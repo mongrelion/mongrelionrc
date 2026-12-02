@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "small_model": "corex/glm-5.3-flash",
+  "provider": {
+    "corex": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "CoreX",
+      "options": {
+        "baseURL": "{env:GW_BASE_URL}",
+        "apiKey": "{env:GW_API_KEY}"
+      },
+      "models": {}
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "smart": {
+    "model": "corex/glm-5.3",
+    "thinking": "max"
+  },
+  "fast": {
+    "model": "corex/deepseek",
+    "thinking": "high"
+  }
+}

@@ -1,0 +1,56 @@
+providers:
+  # corex:
+  #   baseUrl: ${GW_BASE_URL}
+  #   api: openai-completions
+  #   auth: none
+  #   discovery:
+  #     type: openai-models-list
+      #type: llama.cpp
+    # modelOverrides:
+    #   qwen/qwen3.6-35b-a3b:
+    #     reasoning: true
+    #     input: [text, image]
+    #
+    #   google/gemma-4-26b-a4b-it:
+    #     reasoning: true
+    #     input: [text, image]
+    #
+    #   minimax/m2.7:
+    #     reasoning: true
+    #     input: [text]
+    #
+    #   openai/gpt-oss-120b:
+    #     reasoning: true
+    #     input: [text]
+    #
+    #   prism-ml/bonsai-8b:
+    #     reasoning: true
+    #     input: [text]
+    #
+    #   qwen/qwen3-coder-next:
+    #     reasoning: false
+    #     input: [text]
+    #
+    #   qwen/qwen3.5-122b-a10b:
+    #     reasoning: true
+    #     input: [text, image]
+    #
+    #   qwen/qwen3.5-35b-a3b:
+    #     reasoning: true
+    #     input: [text, image]
+
+  # openrouter:
+  #   baseUrl: https://openrouter.ai/api/v1
+  #   apiKey: OPENROUTER_API_KEY
+  #   api: openai-completions
+  #   authHeader: true
+  #   auth: apiKey
+  #
+  opencode-go:
+    baseUrl: https://opencode.ai/zen/go/v1
+    apiKey: OPENCODE_GO_API_KEY
+    api: openai-completions
+    authHeader: true
+    auth: apiKey
+    discovery:
+      type: ollama
