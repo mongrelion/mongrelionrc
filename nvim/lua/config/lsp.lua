@@ -1,6 +1,6 @@
 -- LSP
 local servers = {
-  "arduino_language_server",
+  "tsc",
   "bashls",
   "pyright",
   "tflint",
@@ -8,7 +8,6 @@ local servers = {
   "yamlls",
   "gopls",
   "ruby_lsp",
-  "dartls",
 }
 
 for _, server in ipairs(servers) do
