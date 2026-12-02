@@ -79,8 +79,7 @@ const KNOWN_MODELS: Record<string, KnownModel> = {
   "opencode-go/hy3": { maxTokens: 128_000 },
   "opencode-go/grok-4.7": { maxTokens: 500_000 },
   // Qwen-derived entries the gateway lists without any metadata.
-  "gateway/gateway-qwen3.8-flash-next": { reasoning: true },
-  "corex/qwen3.6-35b-a3b-uncensored": { reasoning: true },
+  "qwen3.8-flash-next": { reasoning: true },
 };
 
 /** pi's thinking-level vocabulary (`Model.thinkingLevelMap` keys). */
@@ -400,8 +399,8 @@ function isClassifierModel(model: GatewayModel): boolean {
 }
 
 /**
- * Entries with no `modes` are kept: several gateway rows (hetzner/*, the unsloth GGUFs,
- * gateway/*) are chat models that simply carry no metadata. Anything that declares modes
+ * Entries with no `modes` are kept: several gateway rows (hetzner/*, the unsloth GGUFs)
+ * are chat models that simply carry no metadata. Anything that declares modes
  * without `chat`/`responses` — the embedding models — is dropped.
  */
 function isChatModel(model: GatewayModel): boolean {
@@ -428,7 +427,7 @@ const NESTED_REASONING_UPSTREAMS = new Set(["zai", "opencode-go", "openrouter"])
 
 /**
  * Qwen-derived rows. None of them default thinking off, so a request that carries no
- * thinking flag at all still gets a reasoning phase (verified: `gateway/*` returned 26
+ * thinking flag at all still gets a reasoning phase (verified: the Qwen3.8 row returned 26
  * reasoning tokens for "what is 17*23" with no thinking field in the body). pi only
  * sends a *disabling* flag when it knows the format — at thinking=off the auto-detected
  * "openai" format sends nothing unless the model ships `thinkingLevelMap.off`, and the
@@ -457,7 +456,7 @@ function toCompat(model: GatewayModel): Record<string, unknown> {
 
   if (isQwenFamily(model.id)) {
     // llama.cpp toggles Qwen through chat template kwargs; the vLLM-style endpoints behind
-    // the gateway (gateway/*, hetzner/*) take top-level `enable_thinking`. Both verified:
+    // the gateway (qwen-derived rows, hetzner/*) take top-level `enable_thinking`. Both verified:
     // the flag takes a trivial prompt from 26 reasoning tokens to 0, its absence leaves
     // thinking on whatever pi's thinking level says.
     compat.thinkingFormat = isLlamaCppRow(model.id) ? "qwen-chat-template" : "qwen";

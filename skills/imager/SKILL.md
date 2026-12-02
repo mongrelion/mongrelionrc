@@ -48,7 +48,7 @@ choice is not obvious).
 | Unified gateway audit/usage, or an edit with up to 16 references | **Gateway** | `imager.py -r …` |
 
 “Free” means local and unmetered, not costless: Lemonade uses the shared Strix
-Halo, contending with gateway and whisper. Sensible default: **draft locally,
+Halo, contending with other local inference workloads. Sensible default: **draft locally,
 render the final on the gateway** — or go straight to the gateway when quality
 matters more than time.
 
