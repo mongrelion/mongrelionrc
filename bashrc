@@ -2,7 +2,9 @@ export LANG="en_US.UTF-8"
 export EDITOR='nvim'
 export RIPGREP_CONFIG_PATH=${HOME}/code/personal/mongrelionrc/ripgrep
 export ASDF_DATA_DIR="${HOME}/.asdf"
-export PATH="${ASDF_DATA_DIR}/shims:${HOME}/.local/bin:${PATH}"
+export PATH="${ASDF_DATA_DIR}/shims:${PATH}"
+export PATH="${HOME}/.local/bin:${PATH}"
+export PATH="${HOME}/.pi/agent/bin:$PATH"
 
 SYM="x"
 PS1SYM="\[\e[0;33m\]$SYM\[\e[m\]"
@@ -100,9 +102,8 @@ function ohyeah {
 }
 
 
-export SHELL=/usr/sbin/bash
-source /usr/share/fzf/key-bindings.bash
-source /usr/share/bash-completion/completions/asdf
+export SHELL=/usr/bin/bash
+source /usr/share/doc/fzf/examples/key-bindings.bash
 source /usr/share/bash-completion/completions/git
 
 export NVM_DIR="$HOME/.nvm"
@@ -120,3 +121,5 @@ function venv {
     echo ".venv directory not found"
   fi
 }
+
+fastfetch
