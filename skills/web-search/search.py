@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exa search CLI — minimal plain-text output, zero external dependencies."""
+"""SearXNG search CLI — minimal plain-text output, zero external dependencies."""
 
 import argparse
 import json
@@ -7,18 +7,19 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 
 
-API_URL = "https://api.exa.ai/search"
-DEFAULT_NUM_RESULTS = 3
+DEFAULT_NUM_RESULTS = 5
 MAX_DISPLAY_CHARS = 200
-VALID_TYPES = ("auto", "fast", "instant", "deep-lite", "deep")
+VALID_TIME_RANGES = ("day", "month", "year")
 
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="Search the web using Exa AI",
+        description="Search the web using a self-hosted SearXNG instance",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("query", help="Search query")
@@ -27,52 +28,146 @@ def parse_args(argv=None):
         help=f"Number of results (default: {DEFAULT_NUM_RESULTS})",
     )
     parser.add_argument(
-        "--type", dest="search_type", default="auto",
-        choices=list(VALID_TYPES), metavar="TYPE",
-        help="Search type: auto|fast|instant|deep-lite|deep (default: auto)",
+        "--category", default=None, metavar="CAT",
+        help='Result categories, comma-separated (e.g. "general,news")',
     )
-    parser.add_argument("--category", default=None, metavar="CAT",
-                        help='Category e.g. "news", "research paper", "company"')
+    parser.add_argument(
+        "--engine", default=None, metavar="ENGINE",
+        help="Restrict to engines, comma-separated (e.g. exaapi,duckduckgo)",
+    )
+    parser.add_argument(
+        "--language", default=None, metavar="LANG",
+        help="Language code (e.g. en, sv)",
+    )
     parser.add_argument("--site", default=None, metavar="DOMAIN",
-                        help="Restrict to a single domain")
+                        help="Restrict to a single domain (adds a site: operator)")
     parser.add_argument("--from", dest="from_date", default=None, metavar="DATE",
-                        help="Start published date (ISO 8601)")
+                        help="Start published date (ISO 8601, e.g. 2025-01-01)")
     parser.add_argument("--to", dest="to_date", default=None, metavar="DATE",
-                        help="End published date (ISO 8601)")
+                        help="End published date (ISO 8601, e.g. 2025-06-01)")
+    parser.add_argument(
+        "--time-range", dest="time_range", default=None,
+        choices=list(VALID_TIME_RANGES), metavar="RANGE",
+        help="Native SearXNG window: day|month|year",
+    )
+    parser.add_argument(
+        "--safesearch", type=int, choices=(0, 1, 2), default=None,
+        help="Safe search: 0 off, 1 moderate, 2 strict",
+    )
+    parser.add_argument(
+        "--endpoint", default=None, metavar="URL",
+        help="SearXNG base URL (default: $SEARXNG_URL or $SEARXNG_ENDPOINT)",
+    )
     return parser.parse_args(argv)
 
 
-def build_payload(args):
-    payload = {
-        "query": args.query,
-        "numResults": args.num,
-        "type": args.search_type,
-        "contents": {
-            "highlights": True,
-            "resultHighlightsLimit": 3,
-            "highlightsOptions": {
-                "maxCharacters": 500,
-            },
-        },
-    }
+def resolve_endpoint(args):
+    """Base URL for the instance: flag > env. There is no built-in default."""
+    if args.endpoint:
+        return args.endpoint.rstrip("/")
+    for var in ("SEARXNG_URL", "SEARXNG_ENDPOINT"):
+        value = os.environ.get(var)
+        if value:
+            return value.rstrip("/")
+    print(
+        "Error: no SearXNG endpoint configured. Set SEARXNG_URL "
+        "(or SEARXNG_ENDPOINT), or pass --endpoint URL.",
+        file=sys.stderr,
+    )
+    sys.exit(2)
 
-    if args.category:
-        payload["category"] = args.category
 
+def parse_date(value):
+    """Parse an ISO 8601 date/datetime into an aware UTC datetime.
+
+    Returns a (datetime, date_only) tuple, or (None, False) when unparseable.
+    """
+    if not value:
+        return None, False
+    text = value.strip()
+    date_only = "T" not in text and " " not in text
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            dt = datetime.strptime(text, "%Y-%m-%d")
+        except ValueError:
+            return None, False
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc), date_only
+
+
+def compute_time_range(args):
+    """Map --from to the smallest native SearXNG time_range that covers it."""
+    if args.time_range:
+        return args.time_range
+    start, _ = parse_date(args.from_date)
+    if start is None:
+        return None
+    age = datetime.now(timezone.utc) - start
+    if age <= timedelta(days=1, hours=1):
+        return "day"
+    if age <= timedelta(days=31):
+        return "month"
+    if age <= timedelta(days=366):
+        return "year"
+    return None
+
+
+def build_request_url(endpoint, args):
+    query = args.query.strip()
     if args.site:
-        payload["includeDomains"] = [args.site]
+        query = f"{query} site:{args.site}"
 
-    if args.from_date:
-        payload["startPublishedDate"] = args.from_date
+    params = {"q": query, "format": "json", "pageno": "1"}
+    if args.category:
+        params["categories"] = args.category
+    if args.engine:
+        params["engines"] = args.engine
+    if args.language:
+        params["language"] = args.language
+    if args.safesearch is not None:
+        params["safesearch"] = str(args.safesearch)
+    time_range = compute_time_range(args)
+    if time_range:
+        params["time_range"] = time_range
 
-    if args.to_date:
-        payload["endPublishedDate"] = args.to_date
-
-    return json.dumps(payload).encode("utf-8")
+    return f"{endpoint}/search?" + urllib.parse.urlencode(params)
 
 
-def clean_highlight(text):
-    """Strip formatting artifacts from highlight text."""
+def filter_by_date(results, args):
+    """Drop dated results outside [--from, --to]; keep undated results.
+
+    SearXNG's time_range is only day/month/year, so exact bounds are enforced
+    client-side using the per-result publishedDate.
+    """
+    start, _ = parse_date(args.from_date)
+    end, end_date_only = parse_date(args.to_date)
+    if start is None and end is None:
+        return results
+
+    end_exclusive = None
+    if end is not None:
+        end_exclusive = end + timedelta(days=1) if end_date_only else end
+
+    kept = []
+    for result in results:
+        published = result.get("publishedDate") or result.get("published_date")
+        dt, _ = parse_date(published)
+        if dt is None:
+            kept.append(result)
+            continue
+        if start is not None and dt < start:
+            continue
+        if end_exclusive is not None and dt > end_exclusive:
+            continue
+        kept.append(result)
+    return kept
+
+
+def clean_text(text):
+    """Strip formatting artifacts from snippet text."""
     if not text:
         return ""
     # Remove markdown code fences (open and close)
@@ -86,7 +181,7 @@ def clean_highlight(text):
     text = re.sub(r'_+', '', text)
     # Remove excessive arrow characters and list markers from copy-paste
     text = re.sub(r'[›│]', ' ', text)
-    # Remove isolated artifacts from Exa truncation
+    # Remove truncation artifacts
     text = re.sub(r'\[\.\.\.\]', '', text)
     # Remove common copy-paste noise
     text = re.sub(r'\bcopy\b', '', text, flags=re.IGNORECASE)
@@ -102,126 +197,95 @@ def clean_highlight(text):
 
 
 def truncate(text, max_chars=MAX_DISPLAY_CHARS):
-    """Truncate text to max_chars and append ellipsis if needed."""
-    text = clean_highlight(text)
+    """Clean, then truncate text to max_chars with an ellipsis if needed."""
+    text = clean_text(text)
     if len(text) > max_chars:
         return text[:max_chars - 1].rstrip() + '…'
     return text
 
 
 def format_result(index, result):
-    title = result.get("title", "Untitled")
+    title = result.get("title") or "Untitled"
     url = result.get("url", "")
-    published_date = result.get("publishedDate", "")
+    published = (result.get("publishedDate") or result.get("published_date") or "")[:10]
+    content = truncate(result.get("content") or result.get("snippet") or "")
 
-    # Clean up date display
-    if published_date:
-        published_date = published_date[:10]  # YYYY-MM-DD only
-
-    # Collect all highlight excerpts, clean and cap them
-    highlights = result.get("highlights", [])
-    excerpts = []
-    for h in highlights:
-        if isinstance(h, str) and h.strip():
-            excerpt = truncate(h)
-            if excerpt:
-                excerpts.append(excerpt)
-        elif isinstance(h, dict):
-            excerpt = truncate(h.get("highlight", ""))
-            if excerpt:
-                excerpts.append(excerpt)
-
-    lines = [
-        f"[{index}] {title}",
-        f"    {url}",
-    ]
-    if published_date:
-        lines.append(f"    {published_date}")
-    for excerpt in excerpts:
-        lines.append(f"    > {excerpt}")
-
+    lines = [f"[{index}] {title}", f"    {url}"]
+    if published:
+        lines.append(f"    {published}")
+    if content:
+        lines.append(f"    > {content}")
     return "\n".join(lines)
 
 
 def search(args):
-    api_key = os.environ.get("EXA_API_KEY")
-    if not api_key:
+    endpoint = resolve_endpoint(args)
+    url = build_request_url(endpoint, args)
+
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "searxng-search-cli/1.0",
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        _handle_http_error(e, endpoint)
+        return
+    except urllib.error.URLError as e:
+        print(f"Error: Could not reach SearXNG at {endpoint} — {e.reason}", file=sys.stderr)
+        sys.exit(1)
+    except json.JSONDecodeError:
         print(
-            "Error: EXA_API_KEY environment variable is not set.\n"
-            "Export it first: export EXA_API_KEY='your-key-here'",
+            f"Error: SearXNG at {endpoint} did not return JSON. "
+            "Is `json` included in `search.formats` in the instance settings?",
             file=sys.stderr,
         )
         sys.exit(1)
 
-    payload = build_payload(args)
+    results = filter_by_date(data.get("results") or [], args)
+    results = results[: max(args.num, 0)]
 
-    req = urllib.request.Request(
-        API_URL,
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "x-api-key": api_key,
-            "User-Agent": "exa-search-cli/1.0",
-        },
-        method="POST",
-    )
-
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        _handle_http_error(e)
-        return
-    except urllib.error.URLError as e:
-        print(f"Error: Could not reach Exa API — {e.reason}", file=sys.stderr)
-        sys.exit(1)
-
-    results = data.get("results", [])
     if not results:
-        print("(no results found)")
+        _report_no_results(data)
         return
 
-    output_lines = []
-    for i, result in enumerate(results, start=1):
-        output_lines.append(format_result(i, result))
-
-    print("\n\n".join(output_lines))
+    print("\n\n".join(format_result(i, r) for i, r in enumerate(results, start=1)))
 
 
-def _handle_http_error(e):
+def _report_no_results(data):
+    unresponsive = data.get("unresponsive_engines") or []
+    if unresponsive:
+        details = "; ".join(f"{name} ({reason})" for name, reason in unresponsive)
+        print(f"(no results found — upstream engines failed: {details})")
+    else:
+        print("(no results found)")
+
+
+def _handle_http_error(e, endpoint):
     status = e.code
-    body = ""
-    try:
-        body = json.loads(e.read().decode("utf-8"))
-    except Exception:
-        pass
-
     messages = {
-        400: "Bad request — check your parameters.\n" + _error_body(body),
-        401: "Unauthorized — EXA_API_KEY is invalid.\nCheck the key at https://console.exa.ai/",
-        402: "Payment required — no credits remaining on your Exa account.",
+        400: f"Bad request — check your parameters. Is {endpoint} a SearXNG instance?",
+        401: "Unauthorized — the SearXNG instance requires authentication.",
+        403: (
+            "Forbidden — the JSON API is disabled. Add `json` to `search.formats` "
+            "in the instance's settings.yml."
+        ),
+        404: f"Not found — is {endpoint} a SearXNG base URL (without a trailing /search)?",
         429: "Rate limit exceeded. Wait a moment and try again.",
     }
 
     if status in messages:
         print(f"Error (HTTP {status}): {messages[status]}", file=sys.stderr)
     elif 500 <= status < 600:
-        print(
-            f"Error (HTTP {status}): Exa API server error. Try again later.\n"
-            + _error_body(body),
-            file=sys.stderr,
-        )
+        print(f"Error (HTTP {status}): SearXNG server error. Try again later.", file=sys.stderr)
     else:
         print(f"Error (HTTP {status}): {e.reason}", file=sys.stderr)
     sys.exit(1)
-
-
-def _error_body(body):
-    if isinstance(body, dict):
-        detail = body.get("detail") or body.get("message", "")
-        if detail:
-            return f"  Server says: {detail}"
-    return ""
 
 
 if __name__ == "__main__":
