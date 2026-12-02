@@ -10,6 +10,11 @@ pi/agent/auth.json
 pi/agent/secrets
 pi/agent/cache
 pi/agent/*.log
+pi/agent/bin/
+pi/agent/install/
+pi/agent/models-store.json
+pi/agent/trust.json
+pi/agent/subagent-models.json.bak
 
 omp/agent/*.db*
 omp/agent/agent.*
@@ -28,6 +33,3 @@ opencode/package-lock.json
 opencode/bun.lock
 opencode/service.json
 
-pi/agent/models-store.json
-pi/agent/trust.json
-pi/agent/subagent-models.json.bak
