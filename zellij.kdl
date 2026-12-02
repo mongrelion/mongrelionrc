@@ -1,4 +1,4 @@
-keybinds clear-defaults=true {
+keybinds clear-defaults=true preset="default" {
     normal {
         // uncomment this and adjust key if using copy_on_select=false
         // bind "Alt c" { Copy; }
