@@ -5,7 +5,12 @@ export ASDF_DATA_DIR="${HOME}/.asdf"
 export PATH="${ASDF_DATA_DIR}/shims:${PATH}"
 export PATH="${HOME}/.local/bin:${PATH}"
 export PATH="${HOME}/.pi/agent/bin:$PATH"
+export SHELL=/usr/bin/bash
 
+source /usr/share/doc/fzf/examples/key-bindings.bash
+source /usr/share/bash-completion/completions/git
+
+# Prompt styling
 SYM="x"
 PS1SYM="\[\e[0;33m\]$SYM\[\e[m\]"
 PS1=" $PS1SYM "
@@ -30,11 +35,6 @@ alias ls="ls --color=always --block-size=M"
 alias l="tree -L 1"
 alias vim=nvim
 
-# Docker
-alias d="docker"
-alias dc="docker-compose"
-alias ld="lazydocker"
-
 # Kubernetes
 alias k="kubectl"
 alias kg="kubectl get"
@@ -43,10 +43,6 @@ alias dr="docker run --rm -it"
 
 # Terraform
 alias t="terraform"
-
-alias py="source ~/.venv/bin/activate"
-
-
 
 # color for man pages
 man() {
@@ -60,26 +56,14 @@ man() {
     man "$@"
 }
 
-function regserver {
-  ssh-keyscan -t rsa $1 >> ~/.ssh/known_hosts
-  echo done
-}
-
-function en {
-  export NVM_DIR="$HOME/.nvm"
-  . "$(brew --prefix nvm)/nvm.sh"
-}
-
 _cli_bash_autocomplete() {
-     local cur opts base
-     COMPREPLY=()
-     cur="${COMP_WORDS[COMP_CWORD]}"
-     opts=$( ${COMP_WORDS[@]:0:$COMP_CWORD} --generate-bash-completion )
-     COMPREPLY=( $(compgen -W "${opts}" -- ${cur}) )
-     return 0
- }
-
-complete -F _cli_bash_autocomplete notes
+  local cur opts base
+  COMPREPLY=()
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  opts=$( ${COMP_WORDS[@]:0:$COMP_CWORD} --generate-bash-completion )
+  COMPREPLY=( $(compgen -W "${opts}" -- ${cur}) )
+  return 0
+}
 
 function _init_gpg_ssh_agent {
   export GPG_TTY=$(tty)
@@ -87,31 +71,6 @@ function _init_gpg_ssh_agent {
   export SSH_AUTH_SOCK="$(gpgconf --list-dirs agent-ssh-socket)"
   echo UPDATESTARTUPTTY | gpg-connect-agent > /dev/null
 }
-
-function _init_vanilla_ssh_agent {
-  # check if the agent is not running already
-  count=$(procs --no-header ssh-agent | wc -l)
-  if [ "${count}" == 0 ]; then
-    eval "$(ssh-agent)"
-    ssh-add ~/.ssh/id_ed25519
-  fi
-}
-
-function ohyeah {
-  printf "8==========|D"; while true; do printf "~"; sleep 1; done
-}
-
-
-export SHELL=/usr/bin/bash
-source /usr/share/doc/fzf/examples/key-bindings.bash
-source /usr/share/bash-completion/completions/git
-
-export NVM_DIR="$HOME/.nvm"
-[ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"  # This loads nvm
-[ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"  # This loads nvm bash_completion
-
-_init_gpg_ssh_agent
-# _init_vanilla_ssh_agent
 
 function venv {
   directory=".venv"
@@ -122,4 +81,16 @@ function venv {
   fi
 }
 
+function harness {
+  envfile="${HOME}/.env/harness"
+  if [ -e "$envfile" ]; then
+    source $envfile
+  else
+    echo "$envfile not found"
+  fi
+}
+
+complete -F _cli_bash_autocomplete notes
+_init_gpg_ssh_agent
 fastfetch
+harness

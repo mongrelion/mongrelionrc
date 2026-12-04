@@ -39,7 +39,7 @@
   who = blame
 
 [core]
-  excludesfile = /Users/mongrelion/.gitignore
+  excludesfile = ~/.gitignore
   editor = nvim
   rerere = enabled
   quotepath = false
@@ -70,3 +70,7 @@
 [credential "https://gist.github.com"]
 	helper = 
 	helper = !/usr/bin/gh auth git-credential
+[credential]
+	helper = store
+[credential "https://git.svc.corex.co"]
+	username = mongrelion
