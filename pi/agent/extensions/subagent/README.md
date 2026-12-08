@@ -111,4 +111,14 @@ Then run its first stage with the fast subagent.
   `--exclude-tools subagent`, so a subagent cannot delegate further.
 - Tool calls, usage, cost, elapsed time and the model used per agent show in the
   tool call (Ctrl+O for the full task, tool calls and markdown output).
+- Single and chain outputs are capped at pi's default 50 KB / 2 000-line budget
+  (parallel keeps a 50 KB budget per task); the full text stays in the tool
+  details.
+- Ctrl+C aborts the dispatch: the child gets SIGTERM, escalating to SIGKILL
+  after five seconds, and the partial output, usage and elapsed time are kept
+  and reported as an error result.
+- A child that exits non-zero, dies from a signal or fails to spawn produces an
+  error result with labelled diagnostics (error, signal, stderr, last output).
+- A finished child's spend is recorded in the session, so the footer's cost and
+  the per-model breakdown in `/session` count subagent usage.
 - Changes to these files take effect on `/reload` or a new session.

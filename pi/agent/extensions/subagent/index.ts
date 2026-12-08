@@ -17,15 +17,19 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { AgentToolResult, ThinkingLevel } from "@earendil-works/pi-agent-core";
-import type { Api, Message, Model } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, Usage } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
 import {
 	CONFIG_DIR_NAME,
+	DEFAULT_MAX_BYTES,
+	DEFAULT_MAX_LINES,
 	type ExtensionAPI,
 	type ExtensionContext,
 	formatReadLineRange,
 	getAgentDir,
 	getMarkdownTheme,
+	type JsonAgentSessionEvent,
+	truncateHead,
 	withFileMutationQueue,
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
@@ -37,6 +41,7 @@ const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
 const COLLAPSED_ITEM_COUNT = 10;
 const PER_TASK_OUTPUT_CAP = 50 * 1024;
+const TRUNCATION_NOTICE_RESERVE = 256;
 
 /** Stored value meaning "use whatever the dispatching session uses". */
 const INHERIT = "inherit";
@@ -293,7 +298,9 @@ async function resolveAgentChoice(
 	}
 
 	if (dirty) saveModelStore();
-	return { model, thinking: thinking ?? ctx.thinkingLevel };
+	// "inherit" (and an unresolved headless run) must follow the dispatching
+	// session's model, not whatever default a fresh child process would pick.
+	return { model: model ?? sessionModelRef(ctx), thinking: thinking ?? ctx.thinkingLevel };
 }
 
 function formatTokens(count: number): string {
@@ -435,11 +442,33 @@ interface UsageStats {
 	output: number;
 	cacheRead: number;
 	cacheWrite: number;
+	/** Total cost across the child's turns. */
 	cost: number;
+	/** Cost components, accumulated alongside {@link cost} for usage records. */
+	costInput: number;
+	costOutput: number;
+	costCacheRead: number;
+	costCacheWrite: number;
 	contextTokens: number;
 	/** Context window of the child's model, when it can be resolved. */
 	contextWindow?: number;
 	turns: number;
+}
+
+function emptyUsage(): UsageStats {
+	return {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		cost: 0,
+		costInput: 0,
+		costOutput: 0,
+		costCacheRead: 0,
+		costCacheWrite: 0,
+		contextTokens: 0,
+		turns: 0,
+	};
 }
 
 interface SingleResult {
@@ -451,12 +480,18 @@ interface SingleResult {
 	stderr: string;
 	usage: UsageStats;
 	model?: string;
+	/** Provider the child actually used, for usage records. */
+	provider?: string;
 	thinking?: string;
 	/** Wall clock of the child process, for the live ⏳ timer. */
 	startedAt?: number;
 	finishedAt?: number;
 	stopReason?: string;
 	errorMessage?: string;
+	/** Set when the dispatch was aborted; partial output is still reported. */
+	aborted?: boolean;
+	/** Signal that terminated the child, when it did not exit on its own. */
+	terminationSignal?: NodeJS.Signals;
 	step?: number;
 }
 
@@ -480,7 +515,9 @@ function getFinalOutput(messages: Message[]): string {
 }
 
 function isFailedResult(result: SingleResult): boolean {
-	return result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted";
+	return (
+		result.aborted === true || result.exitCode !== 0 || result.stopReason === "error" || result.stopReason === "aborted"
+	);
 }
 
 /** `model • thinking` label for the usage line, matching the main status bar. */
@@ -506,11 +543,37 @@ function batchDurationMs(results: SingleResult[], fallbackMs?: number): number |
 	return end - start;
 }
 
+/** Everything known about why a child failed, labelled and deduplicated. */
+function getFailureEvidence(result: SingleResult): string {
+	const evidence: string[] = [];
+	const seen = new Set<string>();
+	const add = (label: string, value: string | undefined) => {
+		const text = value?.trim();
+		if (!text || seen.has(text)) return;
+		seen.add(text);
+		evidence.push(`${label}: ${text}`);
+	};
+
+	add("Error", result.errorMessage);
+	add("Signal", result.terminationSignal);
+	add("stderr", result.stderr);
+	add("Assistant output", getFinalOutput(result.messages));
+	return evidence.join("\n\n") || "(no output)";
+}
+
+/** One-line failure summary, in priority order. */
+function getFailureSummary(result: SingleResult): string {
+	return (
+		result.errorMessage?.trim() ||
+		(result.terminationSignal ? `Terminated by signal ${result.terminationSignal}` : "") ||
+		result.stderr.trim() ||
+		getFinalOutput(result.messages) ||
+		"(no output)"
+	);
+}
+
 function getResultOutput(result: SingleResult): string {
-	if (isFailedResult(result)) {
-		return result.errorMessage || result.stderr || getFinalOutput(result.messages) || "(no output)";
-	}
-	return getFinalOutput(result.messages) || "(no output)";
+	return isFailedResult(result) ? getFailureEvidence(result) : getFinalOutput(result.messages) || "(no output)";
 }
 
 function truncateParallelOutput(output: string): string {
@@ -522,6 +585,20 @@ function truncateParallelOutput(output: string): string {
 		truncated = truncated.slice(0, -1);
 	}
 	return `${truncated}\n\n[Output truncated: ${byteLength - Buffer.byteLength(truncated, "utf8")} bytes omitted. Full output preserved in tool details.]`;
+}
+
+/** Cap single/chain output at pi's default read budget (50 KB / 2 000 lines). */
+function truncateModelOutput(output: string): string {
+	const initial = truncateHead(output);
+	if (!initial.truncated) return output;
+
+	const body = truncateHead(output, {
+		maxLines: DEFAULT_MAX_LINES - 2,
+		maxBytes: DEFAULT_MAX_BYTES - TRUNCATION_NOTICE_RESERVE,
+	});
+	const omittedBytes = initial.totalBytes - body.outputBytes;
+	const notice = `[Output truncated: ${omittedBytes} bytes omitted. Full output preserved in tool details.]`;
+	return body.content ? `${body.content}\n\n${notice}` : notice;
 }
 
 type DisplayItem = { type: "text"; text: string } | { type: "toolCall"; name: string; args: Record<string, any> };
@@ -571,7 +648,11 @@ async function writePromptToTempFile(agentName: string, prompt: string): Promise
 
 function getPiInvocation(args: string[]): { command: string; args: string[] } {
 	const currentScript = process.argv[1];
-	const isBunVirtualScript = currentScript?.startsWith("/$bunfs/root/");
+	// Bun-compiled binaries report their embedded entry as argv[1]: "/$bunfs/root/..." on
+	// POSIX and "B:/~BUN/root/..." on Windows. fs.existsSync() resolves these inside Bun.
+	const isBunVirtualScript =
+		currentScript !== undefined &&
+		(currentScript.startsWith("/$bunfs/root/") || /^[A-Za-z]:[\\/]~BUN[\\/]root[\\/]/.test(currentScript));
 	if (currentScript && !isBunVirtualScript && fs.existsSync(currentScript)) {
 		return { command: process.execPath, args: [currentScript, ...args] };
 	}
@@ -586,6 +667,45 @@ function getPiInvocation(args: string[]): { command: string; args: string[] } {
 }
 
 type OnUpdateCallback = (partial: AgentToolResult<SubagentDetails>) => void;
+
+interface ProcessOutcome {
+	code: number | null;
+	signal: NodeJS.Signals | null;
+	spawnError?: Error;
+	aborted: boolean;
+}
+
+/** Session usage sink, set at registration: reports child spend to the footer and /session. */
+let appendUsageRecord:
+	| ((record: { kind: string; provider: string; model: string; usage: Usage; note?: string }) => void)
+	| undefined;
+
+/** Record a finished child's spend so the session footer and /session stats count it. */
+function recordChildUsage(result: SingleResult): void {
+	const usage = result.usage;
+	if (!appendUsageRecord || !result.provider || !result.model) return;
+	if (usage.input === 0 && usage.output === 0 && usage.cacheRead === 0 && usage.cacheWrite === 0) return;
+	appendUsageRecord({
+		kind: "subagent",
+		provider: result.provider,
+		model: result.model,
+		note: result.agent,
+		usage: {
+			input: usage.input,
+			output: usage.output,
+			cacheRead: usage.cacheRead,
+			cacheWrite: usage.cacheWrite,
+			totalTokens: usage.contextTokens,
+			cost: {
+				input: usage.costInput,
+				output: usage.costOutput,
+				cacheRead: usage.costCacheRead,
+				cacheWrite: usage.costCacheWrite,
+				total: usage.cost,
+			},
+		},
+	});
+}
 
 async function runSingleAgent(
 	ctx: ExtensionContext,
@@ -610,7 +730,7 @@ async function runSingleAgent(
 			exitCode: 1,
 			messages: [],
 			stderr: `Unknown agent: "${agentName}". Available agents: ${available}.`,
-			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
+			usage: emptyUsage(),
 			step,
 		};
 	}
@@ -633,7 +753,7 @@ async function runSingleAgent(
 		exitCode: 0,
 		messages: [],
 		stderr: "",
-		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
+		usage: emptyUsage(),
 		model: choice.model,
 		thinking: choice.thinking,
 		step,
@@ -661,6 +781,15 @@ async function runSingleAgent(
 	}, 1000);
 
 	try {
+		// Abort before the child even starts: nothing to preserve, nothing to spawn.
+		if (signal?.aborted) {
+			currentResult.aborted = true;
+			currentResult.exitCode = 1;
+			currentResult.errorMessage = "Subagent was aborted before starting";
+			currentResult.startedAt = undefined;
+			return currentResult;
+		}
+
 		if (agent.systemPrompt.trim()) {
 			const tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
 			tmpPromptDir = tmp.dir;
@@ -669,10 +798,20 @@ async function runSingleAgent(
 		}
 
 		args.push(`Task: ${task}`);
+
+		if (signal?.aborted) {
+			currentResult.aborted = true;
+			currentResult.exitCode = 1;
+			currentResult.errorMessage = "Subagent was aborted before starting";
+			return currentResult;
+		}
+
 		let wasAborted = false;
 
-		const exitCode = await new Promise<number>((resolve) => {
+		const outcome = await new Promise<ProcessOutcome>((resolve) => {
 			const invocation = getPiInvocation(args);
+			let exited = false;
+			let killTimer: ReturnType<typeof setTimeout> | undefined;
 			const proc = spawn(invocation.command, invocation.args, {
 				cwd: cwd ?? ctx.cwd,
 				shell: false,
@@ -682,44 +821,53 @@ async function runSingleAgent(
 
 			const processLine = (line: string) => {
 				if (!line.trim()) return;
-				let event: any;
+				let event: JsonAgentSessionEvent;
 				try {
-					event = JSON.parse(line);
+					event = JSON.parse(line) as JsonAgentSessionEvent;
 				} catch {
 					return;
 				}
+				if (event.type !== "message_end") return;
+				const eventMessage = event.message;
+				if (
+					eventMessage.role !== "user" &&
+					eventMessage.role !== "assistant" &&
+				eventMessage.role !== "toolResult"
+				) {
+					return;
+				}
+				const msg = eventMessage as Message;
+				currentResult.messages.push(msg);
 
-				if (event.type === "message_end" && event.message) {
-					const msg = event.message as Message;
-					currentResult.messages.push(msg);
-
-					if (msg.role === "assistant") {
-						currentResult.usage.turns++;
-						const usage = msg.usage;
-						if (usage) {
-							currentResult.usage.input += usage.input || 0;
-							currentResult.usage.output += usage.output || 0;
-							currentResult.usage.cacheRead += usage.cacheRead || 0;
-							currentResult.usage.cacheWrite += usage.cacheWrite || 0;
-							currentResult.usage.cost += usage.cost?.total || 0;
-							currentResult.usage.contextTokens = usage.totalTokens || 0;
-						}
-						// The child reports the model it actually used; prefer that over the
-						// requested `provider/id` so the line shows a bare id like the footer.
-						if (msg.model) currentResult.model = msg.model;
-						if (currentResult.usage.contextWindow === undefined && msg.provider && msg.model) {
-							currentResult.usage.contextWindow = ctx.modelRegistry.find(msg.provider, msg.model)?.contextWindow;
-						}
-						if (msg.stopReason) currentResult.stopReason = msg.stopReason;
-						if (msg.errorMessage) currentResult.errorMessage = msg.errorMessage;
+				if (msg.role === "assistant") {
+					currentResult.usage.turns++;
+					const usage = msg.usage;
+					if (usage) {
+						currentResult.usage.input += usage.input || 0;
+						currentResult.usage.output += usage.output || 0;
+						currentResult.usage.cacheRead += usage.cacheRead || 0;
+						currentResult.usage.cacheWrite += usage.cacheWrite || 0;
+						currentResult.usage.cost += usage.cost?.total || 0;
+						currentResult.usage.costInput += usage.cost?.input || 0;
+						currentResult.usage.costOutput += usage.cost?.output || 0;
+						currentResult.usage.costCacheRead += usage.cost?.cacheRead || 0;
+						currentResult.usage.costCacheWrite += usage.cost?.cacheWrite || 0;
+						currentResult.usage.contextTokens = usage.totalTokens || 0;
 					}
-					emitUpdate();
+					// The child reports the model it actually used; prefer that over the
+					// requested `provider/id` so the line shows a bare id like the footer.
+					if (msg.model) currentResult.model = msg.model;
+					if (msg.provider) currentResult.provider = msg.provider;
+					if (currentResult.usage.contextWindow === undefined && msg.provider && msg.model) {
+						currentResult.usage.contextWindow = ctx.modelRegistry.find(
+							msg.provider,
+							msg.model,
+						)?.contextWindow;
+					}
+					if (msg.stopReason) currentResult.stopReason = msg.stopReason;
+					if (msg.errorMessage) currentResult.errorMessage = msg.errorMessage;
 				}
-
-				if (event.type === "tool_result_end" && event.message) {
-					currentResult.messages.push(event.message as Message);
-					emitUpdate();
-				}
+				emitUpdate();
 			};
 
 			proc.stdout.on("data", (data) => {
@@ -733,31 +881,62 @@ async function runSingleAgent(
 				currentResult.stderr += data.toString();
 			});
 
-			proc.on("close", (code) => {
-				if (buffer.trim()) processLine(buffer);
-				resolve(code ?? 0);
+			// SIGTERM first; escalate to SIGKILL only if the child has not exited.
+			const killProc = () => {
+				if (exited || proc.exitCode !== null || proc.signalCode !== null) return;
+				wasAborted = true;
+				if (!proc.kill("SIGTERM")) return;
+				killTimer = setTimeout(() => {
+					if (!exited) proc.kill("SIGKILL");
+				}, 5000);
+			};
+
+			proc.on("exit", () => {
+				exited = true;
 			});
 
-			proc.on("error", () => {
-				resolve(1);
+			proc.on("close", (code, terminationSignal) => {
+				if (killTimer) clearTimeout(killTimer);
+				if (signal) signal.removeEventListener("abort", killProc);
+				if (buffer.trim()) processLine(buffer);
+				resolve({ code, signal: terminationSignal, aborted: wasAborted });
+			});
+
+			proc.on("error", (error) => {
+				if (killTimer) clearTimeout(killTimer);
+				if (signal) signal.removeEventListener("abort", killProc);
+				resolve({
+					code: null,
+					signal: null,
+					spawnError: error instanceof Error ? error : new Error(String(error)),
+					aborted: wasAborted,
+				});
 			});
 
 			if (signal) {
-				const killProc = () => {
-					wasAborted = true;
-					proc.kill("SIGTERM");
-					setTimeout(() => {
-						if (!proc.killed) proc.kill("SIGKILL");
-					}, 5000);
-				};
 				if (signal.aborted) killProc();
-				else signal.addEventListener("abort", killProc, { once: true });
+				signal.addEventListener("abort", killProc, { once: true });
 			}
 		});
 
 		currentResult.finishedAt = Date.now();
-		currentResult.exitCode = exitCode;
-		if (wasAborted) throw new Error("Subagent was aborted");
+		if (outcome.spawnError) {
+			currentResult.exitCode = 1;
+			currentResult.errorMessage = `Failed to spawn subagent: ${outcome.spawnError.message}`;
+		} else {
+			// A null exit code means the child died from a signal: that is a failure.
+			currentResult.exitCode = outcome.code ?? 1;
+			if (outcome.signal) currentResult.terminationSignal = outcome.signal;
+		}
+		if (outcome.aborted) {
+			currentResult.aborted = true;
+			currentResult.errorMessage ||= "Subagent was aborted";
+		} else if (outcome.signal) {
+			currentResult.errorMessage ||= `Subagent terminated by signal ${outcome.signal}`;
+		} else if (currentResult.exitCode !== 0) {
+			currentResult.errorMessage ||= `Subagent exited with code ${currentResult.exitCode}`;
+		}
+		recordChildUsage(currentResult);
 		return currentResult;
 	} finally {
 		clearInterval(ticker);
@@ -813,6 +992,8 @@ const SubagentParams = Type.Object({
 });
 
 export default function (pi: ExtensionAPI) {
+	appendUsageRecord = (record) => pi.appendUsage(record);
+
 	pi.registerTool({
 		name: "subagent",
 		label: "Subagent",
@@ -862,6 +1043,7 @@ export default function (pi: ExtensionAPI) {
 						},
 					],
 					details: makeDetails("single")([]),
+					isError: true,
 				};
 			}
 
@@ -941,7 +1123,14 @@ export default function (pi: ExtensionAPI) {
 					if (isError) {
 						const errorMsg = getResultOutput(result);
 						return {
-							content: [{ type: "text", text: `Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}` }],
+							content: [
+								{
+									type: "text",
+									text: truncateModelOutput(
+										`Chain stopped at step ${i + 1} (${step.agent}): ${errorMsg}`,
+									),
+								},
+							],
 							details: makeDetails("chain")(results),
 							isError: true,
 						};
@@ -949,7 +1138,14 @@ export default function (pi: ExtensionAPI) {
 					previousOutput = getFinalOutput(result.messages);
 				}
 				return {
-					content: [{ type: "text", text: getFinalOutput(results[results.length - 1].messages) || "(no output)" }],
+					content: [
+						{
+							type: "text",
+							text: truncateModelOutput(
+								getFinalOutput(results[results.length - 1].messages) || "(no output)",
+							),
+						},
+					],
 					details: makeDetails("chain")(results),
 				};
 			}
@@ -964,6 +1160,7 @@ export default function (pi: ExtensionAPI) {
 							},
 						],
 						details: makeDetails("parallel")([]),
+						isError: true,
 					};
 
 				// Track all results for streaming updates
@@ -975,17 +1172,17 @@ export default function (pi: ExtensionAPI) {
 						agent: params.tasks[i].agent,
 						agentSource: "unknown",
 						task: params.tasks[i].task,
-						exitCode: -1, // -1 = still running
+						exitCode: -1, // placeholder; replaced when the task starts
 						messages: [],
 						stderr: "",
-						usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
+						usage: emptyUsage(),
 					};
 				}
 
 				const emitParallelUpdate = () => {
 					if (onUpdate) {
-						const running = allResults.filter((r) => r.exitCode === -1).length;
-						const done = allResults.filter((r) => r.exitCode !== -1).length;
+						const running = allResults.filter((r) => r.finishedAt === undefined).length;
+						const done = allResults.filter((r) => r.finishedAt !== undefined).length;
 						onUpdate({
 							content: [
 								{ type: "text", text: `Parallel: ${done}/${allResults.length} done, ${running} running...` },
@@ -1022,9 +1219,11 @@ export default function (pi: ExtensionAPI) {
 				const successCount = results.filter((r) => !isFailedResult(r)).length;
 				const summaries = results.map((r) => {
 					const output = truncateParallelOutput(getResultOutput(r));
-					const status = isFailedResult(r)
-						? `failed${r.stopReason && r.stopReason !== "end" ? ` (${r.stopReason})` : ""}`
-						: "completed";
+					const status = r.aborted
+						? "aborted"
+						: isFailedResult(r)
+							? `failed${r.stopReason && r.stopReason !== "end" ? ` (${r.stopReason})` : ""}`
+							: "completed";
 					return `### [${r.agent}] ${status}\n\n${output}`;
 				});
 				return {
@@ -1055,13 +1254,25 @@ export default function (pi: ExtensionAPI) {
 				if (isError) {
 					const errorMsg = getResultOutput(result);
 					return {
-						content: [{ type: "text", text: `Agent ${result.stopReason || "failed"}: ${errorMsg}` }],
+						content: [
+							{
+								type: "text",
+								text: truncateModelOutput(
+									`Agent ${result.stopReason || (result.aborted ? "aborted" : "failed")}: ${errorMsg}`,
+								),
+							},
+						],
 						details: makeDetails("single")([result]),
 						isError: true,
 					};
 				}
 				return {
-					content: [{ type: "text", text: getFinalOutput(result.messages) || "(no output)" }],
+					content: [
+						{
+							type: "text",
+							text: truncateModelOutput(getFinalOutput(result.messages) || "(no output)"),
+						},
+					],
 					details: makeDetails("single")([result]),
 				};
 			}
@@ -1070,6 +1281,7 @@ export default function (pi: ExtensionAPI) {
 			return {
 				content: [{ type: "text", text: `Invalid parameters. Available agents: ${available}` }],
 				details: makeDetails("single")([]),
+				isError: true,
 			};
 		},
 
@@ -1145,17 +1357,27 @@ export default function (pi: ExtensionAPI) {
 			if (details.mode === "single" && details.results.length === 1) {
 				const r = details.results[0];
 				const isError = isFailedResult(r);
-				const icon = isError ? theme.fg("error", "✗") : theme.fg("success", "✓");
+				const isRunning = r.finishedAt === undefined;
+				const icon = isRunning
+					? theme.fg("warning", "⏳")
+					: isError
+						? theme.fg("error", "✗")
+						: theme.fg("success", "✓");
 				const displayItems = getDisplayItems(r.messages);
 				const finalOutput = getFinalOutput(r.messages);
 
 				if (expanded) {
 					const container = new Container();
 					let header = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
-					if (isError && r.stopReason) header += ` ${theme.fg("error", `[${r.stopReason}]`)}`;
+					if (isRunning) header += ` ${theme.fg("warning", "[running]")}`;
+					else if (isError && r.stopReason) header += ` ${theme.fg("error", `[${r.stopReason}]`)}`;
 					container.addChild(new Text(header, 0, 0));
 					if (isError && r.errorMessage)
 						container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
+					if (r.terminationSignal)
+						container.addChild(new Text(theme.fg("error", `Signal: ${r.terminationSignal}`), 0, 0));
+					if (r.stderr.trim())
+						container.addChild(new Text(theme.fg("error", `stderr: ${r.stderr.trim()}`), 0, 0));
 					container.addChild(new Spacer(1));
 					container.addChild(new Text(theme.fg("muted", "─── Task ───"), 0, 0));
 					container.addChild(new Text(theme.fg("dim", r.task), 0, 0));
@@ -1193,9 +1415,11 @@ export default function (pi: ExtensionAPI) {
 				}
 
 				let text = `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${theme.fg("muted", ` (${r.agentSource})`)}`;
-				if (isError && r.stopReason) text += ` ${theme.fg("error", `[${r.stopReason}]`)}`;
+				if (isRunning) text += ` ${theme.fg("warning", "[running]")}`;
+				else if (isError && r.stopReason) text += ` ${theme.fg("error", `[${r.stopReason}]`)}`;
 				if (isError && r.errorMessage) text += `\n${theme.fg("error", `Error: ${r.errorMessage}`)}`;
-				else if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
+				else if (displayItems.length === 0)
+					text += `\n${theme.fg("muted", isRunning ? "(running...)" : "(no output)")}`;
 				else {
 					text += `\n${renderDisplayItems(displayItems, COLLAPSED_ITEM_COUNT)}`;
 					if (displayItems.length > COLLAPSED_ITEM_COUNT) text += `\n${theme.fg("muted", "(Ctrl+O to expand)")}`;
@@ -1219,8 +1443,11 @@ export default function (pi: ExtensionAPI) {
 			};
 
 			if (details.mode === "chain") {
-				const successCount = details.results.filter((r) => r.exitCode === 0).length;
-				const icon = successCount === details.results.length ? theme.fg("success", "✓") : theme.fg("error", "✗");
+				const successCount = details.results.filter((r) => r.finishedAt !== undefined && !isFailedResult(r)).length;
+				const hasActive = details.results.some((r) => r.finishedAt === undefined);
+				let icon = theme.fg("error", "✗");
+				if (hasActive) icon = theme.fg("warning", "⏳");
+				else if (successCount === details.results.length) icon = theme.fg("success", "✓");
 
 				if (expanded) {
 					const container = new Container();
@@ -1236,7 +1463,12 @@ export default function (pi: ExtensionAPI) {
 					);
 
 					for (const r of details.results) {
-						const rIcon = r.exitCode === 0 ? theme.fg("success", "✓") : theme.fg("error", "✗");
+						const rIcon =
+							r.finishedAt === undefined
+								? theme.fg("warning", "⏳")
+								: isFailedResult(r)
+									? theme.fg("error", "✗")
+									: theme.fg("success", "✓");
 						const displayItems = getDisplayItems(r.messages);
 						const finalOutput = getFinalOutput(r.messages);
 
@@ -1249,6 +1481,12 @@ export default function (pi: ExtensionAPI) {
 							),
 						);
 						container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
+						if (isFailedResult(r) && r.errorMessage)
+							container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
+						if (r.terminationSignal)
+							container.addChild(new Text(theme.fg("error", `Signal: ${r.terminationSignal}`), 0, 0));
+						if (r.stderr.trim())
+							container.addChild(new Text(theme.fg("error", `stderr: ${r.stderr.trim()}`), 0, 0));
 
 						// Show tool calls
 						for (const item of displayItems) {
@@ -1298,11 +1536,19 @@ export default function (pi: ExtensionAPI) {
 					theme.fg("toolTitle", theme.bold("chain ")) +
 					theme.fg("accent", `${successCount}/${details.results.length} steps`);
 				for (const r of details.results) {
-					const rIcon = r.exitCode === 0 ? theme.fg("success", "✓") : theme.fg("error", "✗");
+					const rIcon =
+						r.finishedAt === undefined
+							? theme.fg("warning", "⏳")
+							: isFailedResult(r)
+								? theme.fg("error", "✗")
+								: theme.fg("success", "✓");
 					const displayItems = getDisplayItems(r.messages);
 					text += `\n\n${theme.fg("muted", `─── Step ${r.step}: `)}${theme.fg("accent", r.agent)} ${rIcon}`;
-					if (displayItems.length === 0) text += `\n${theme.fg("muted", "(no output)")}`;
-					else text += `\n${renderDisplayItems(displayItems, 5)}`;
+					if (displayItems.length === 0) {
+						const failed = isFailedResult(r);
+						const summary = failed ? getFailureSummary(r) : "(no output)";
+						text += `\n${theme.fg(failed ? "error" : "muted", summary)}`;
+					} else text += `\n${renderDisplayItems(displayItems, 5)}`;
 					if (r.finishedAt === undefined) {
 						const stepUsage = formatUsageStats(
 							r.usage,
@@ -1325,9 +1571,13 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			if (details.mode === "parallel") {
-				const running = details.results.filter((r) => r.exitCode === -1).length;
-				const successCount = details.results.filter((r) => r.exitCode !== -1 && !isFailedResult(r)).length;
-				const failCount = details.results.filter((r) => r.exitCode !== -1 && isFailedResult(r)).length;
+				const running = details.results.filter((r) => r.finishedAt === undefined).length;
+				const successCount = details.results.filter(
+					(r) => r.finishedAt !== undefined && !isFailedResult(r),
+				).length;
+				const failCount = details.results.filter(
+					(r) => r.finishedAt !== undefined && isFailedResult(r),
+				).length;
 				const isRunning = running > 0;
 				const icon = isRunning
 					? theme.fg("warning", "⏳")
@@ -1349,7 +1599,12 @@ export default function (pi: ExtensionAPI) {
 					);
 
 					for (const r of details.results) {
-						const rIcon = isFailedResult(r) ? theme.fg("error", "✗") : theme.fg("success", "✓");
+						const rIcon =
+							r.finishedAt === undefined
+								? theme.fg("warning", "⏳")
+								: isFailedResult(r)
+									? theme.fg("error", "✗")
+									: theme.fg("success", "✓");
 						const displayItems = getDisplayItems(r.messages);
 						const finalOutput = getFinalOutput(r.messages);
 
@@ -1358,6 +1613,12 @@ export default function (pi: ExtensionAPI) {
 							new Text(`${theme.fg("muted", "─── ") + theme.fg("accent", r.agent)} ${rIcon}`, 0, 0),
 						);
 						container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", r.task), 0, 0));
+						if (isFailedResult(r) && r.errorMessage)
+							container.addChild(new Text(theme.fg("error", `Error: ${r.errorMessage}`), 0, 0));
+						if (r.terminationSignal)
+							container.addChild(new Text(theme.fg("error", `Signal: ${r.terminationSignal}`), 0, 0));
+						if (r.stderr.trim())
+							container.addChild(new Text(theme.fg("error", `stderr: ${r.stderr.trim()}`), 0, 0));
 
 						// Show tool calls
 						for (const item of displayItems) {
@@ -1404,16 +1665,19 @@ export default function (pi: ExtensionAPI) {
 				let text = `${icon} ${theme.fg("toolTitle", theme.bold("parallel "))}${theme.fg("accent", status)}`;
 				for (const r of details.results) {
 					const rIcon =
-						r.exitCode === -1
+						r.finishedAt === undefined
 							? theme.fg("warning", "⏳")
 							: isFailedResult(r)
 								? theme.fg("error", "✗")
 								: theme.fg("success", "✓");
 					const displayItems = getDisplayItems(r.messages);
 					text += `\n\n${theme.fg("muted", "─── ")}${theme.fg("accent", r.agent)} ${rIcon}`;
-					if (displayItems.length === 0)
-						text += `\n${theme.fg("muted", r.exitCode === -1 ? "(running...)" : "(no output)")}`;
-					else text += `\n${renderDisplayItems(displayItems, 5)}`;
+					if (displayItems.length === 0) {
+						const failed = isFailedResult(r);
+						const summary =
+							r.finishedAt === undefined ? "(running...)" : failed ? getFailureSummary(r) : "(no output)";
+						text += `\n${theme.fg(failed && r.finishedAt !== undefined ? "error" : "muted", summary)}`;
+					} else text += `\n${renderDisplayItems(displayItems, 5)}`;
 					if (isRunning) {
 						const taskUsage = formatUsageStats(
 							r.usage,
