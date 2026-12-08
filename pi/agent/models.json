@@ -11,10 +11,56 @@
     },
     "corex": {
       "modelOverrides": {
+        "deepseek": {
+          "inputLimits": {
+            "images": {
+              "resize": {
+                "maxWidth": 1568,
+                "maxHeight": 1568,
+                "maxBytes": 524288,
+                "jpegQuality": 75
+              }
+            }
+          }
+        },
+        "glm-5.3-flash": {
+          "inputLimits": {
+            "images": {
+              "resize": {
+                "maxWidth": 1568,
+                "maxHeight": 1568,
+                "maxBytes": 524288,
+                "jpegQuality": 75
+              }
+            }
+          }
+        },
+        "qwen3.8-flash-next": {
+          "inputLimits": {
+            "images": {
+              "resize": {
+                "maxWidth": 1568,
+                "maxHeight": 1568,
+                "maxBytes": 524288,
+                "jpegQuality": 75
+              }
+            }
+          }
+        },
         "glm-5.4": {
           "reasoning": true,
           "contextWindow": 1000000,
           "maxTokens": 131072,
+          "inputLimits": {
+            "images": {
+              "resize": {
+                "maxWidth": 1568,
+                "maxHeight": 1568,
+                "maxBytes": 524288,
+                "jpegQuality": 75
+              }
+            }
+          },
           "thinkingLevelMap": {
             "off": null,
             "minimal": null,
@@ -29,6 +75,16 @@
           "reasoning": true,
           "contextWindow": 1000000,
           "maxTokens": 131072,
+          "inputLimits": {
+            "images": {
+              "resize": {
+                "maxWidth": 1568,
+                "maxHeight": 1568,
+                "maxBytes": 524288,
+                "jpegQuality": 75
+              }
+            }
+          },
           "thinkingLevelMap": {
             "off": null,
             "minimal": null,

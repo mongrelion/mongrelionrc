@@ -818,7 +818,7 @@ export default function (pi: ExtensionAPI) {
 		label: "Subagent",
 		description: [
 			"Delegate work to a subagent that runs in an isolated context window and reports back one final answer.",
-			"Agents: `smart` for judgement work (specs, architecture, plans, review); `fast` for executing well-specified work (plan stages, mechanical refactors, tests).",
+			"Agents: `smart` for judgement work (specs, architecture, plans, hard diagnosis); `fast` for executing well-specified work (plan stages, mechanical refactors, tests); `reviewer` for reviewing completed work against its goal and reporting findings.",
 			"Modes: single (agent + task), parallel (tasks array), chain (sequential with {previous} placeholder).",
 			"Each agent's model and thinking effort are chosen by the user interactively and remembered; omit `model` unless the user explicitly asks for a specific model.",
 			`Default agent scope is "user" (from ${path.join(getAgentDir(), "agents")}).`,
@@ -1443,7 +1443,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("subagent-models", {
-		description: "Choose the model and thinking effort for each subagent (smart, fast)",
+		description: "Choose the model and thinking effort for each subagent (smart, fast, reviewer)",
 		handler: async (args, ctx) => {
 			const { agents } = discoverAgents(ctx.cwd, "user");
 			const requested = args.trim();

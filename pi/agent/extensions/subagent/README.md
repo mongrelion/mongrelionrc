@@ -2,7 +2,7 @@
 
 Forked from pi's reference implementation
 (`examples/extensions/subagent/` in the pi-coding-agent package) and adapted for
-two agents with interactively chosen models.
+three agents with interactively chosen models.
 
 ## Agents
 
@@ -10,8 +10,9 @@ Agent definitions live in `~/.pi/agent/agents/` (user scope, always loaded):
 
 | Agent | Use it for |
 |---|---|
-| `smart` | Specs (`spec`), architecture/design (`architect`), plans, review, hard diagnosis |
+| `smart` | Specs (`spec`), architecture/design (`architect`), plans, hard diagnosis |
 | `fast` | Executing a plan/spec stage (`work`), mechanical refactors, repetitive edits, tests, straightforward lookups |
+| `reviewer` | Reviewing completed work against its spec/plan and reporting findings |
 
 Neither agent pins a model in frontmatter, on purpose: model and thinking
 level are chosen at runtime so they can be changed without editing files.
