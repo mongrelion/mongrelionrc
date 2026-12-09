@@ -1,8 +1,8 @@
 # Key data models
 
-> Prefer `fjx` for operations (`fjx pr …`, `fjx issue …`, `fjx run …`). These
-> recipes are for the long tail that `fjx api` must reach, and for response
-> shapes. Do not hand-roll a call `fjx` already implements.
+> Prefer `fj` for operations (`fj pr …`, `fj issue …`, `fj run …`). These
+> recipes are for the long tail that `fj api` must reach, and for response
+> shapes. Do not hand-roll a call `fj` already implements.
 
 Field types: `*` = required on create. Arrays/objects noted. Only the most useful fields
 are listed; see the raw spec for the full set.

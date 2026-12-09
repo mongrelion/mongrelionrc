@@ -2,13 +2,13 @@
 name: forgejo
 description: >
   Forgejo for self-hosted Git, in two tracks. Operations track: drive the
-  `fjx` CLI for pull requests, issues, and Actions runs/logs — create a PR,
+  `fj` CLI for pull requests, issues, and Actions runs/logs — create a PR,
   wait for checks, merge the exact tested commit, comment, debug a red
   pipeline. Authoring track: write and debug Forgejo Actions workflows in
   .forgejo/workflows (triggers, jobs, matrices, containers, expressions,
   reusable workflows, artifacts, secrets). Use whenever a task touches a
   Forgejo repository's PRs, issues, CI, or workflow YAML. Instance base URL
-  from `$FORGEJO_URL`; `fjx` authenticates with `$FORGEJO_API_TOKEN`.
+  from `$FORGEJO_URL`; `fj` authenticates with `$FORGEJO_API_TOKEN`.
 allowed-tools: Bash, Read, Write, Edit
 metadata:
   color: orange
@@ -22,15 +22,15 @@ Two surfaces, two different jobs:
 
 | Track | Use for | How |
 |-------|---------|-----|
-| **Operations** | PRs, issues, CI runs, logs | the `fjx` CLI |
+| **Operations** | PRs, issues, CI runs, logs | the `fj` CLI |
 | **Authoring** | Workflow YAML in `.forgejo/workflows/` | read `references/actions/` |
 
-## Operating Forgejo: use `fjx`
+## Operating Forgejo: use `fj`
 
-**Do not hand-roll `curl` for PR or issue operations.** `fjx` already encodes
+**Do not hand-roll `curl` for PR or issue operations.** `fj` already encodes
 the token header, the base64 and pagination rules, the label-ID trap, the
 `Do` capitalisation, and — most importantly — the merge guard. It is installed
-and on `PATH`; run `fjx --help` or `fjx <command> --help` for exact flags.
+and on `PATH`; run `fj --help` or `fj <command> --help` for exact flags.
 Never duplicate its interface from memory: ask it.
 
 ### The PR transaction
@@ -38,9 +38,9 @@ Never duplicate its interface from memory: ask it.
 This is the flow to follow when asked to open a PR, watch CI, and merge.
 
 ```bash
-fjx pr create --title "…" --body-file - --base main   # prints "#42  <url>"
-fjx pr checks 42 --wait                              # exit 0 = green, 3 = not
-fjx pr merge 42 --when-green --method squash --delete-branch
+fj pr create --title "…" --body-file - --base main           # prints "#42  <url>"
+fj pr checks 42 --wait                                       # exit 0 = green, 3 = not
+fj pr merge 42 --when-green --method squash --delete-branch
 ```
 
 - `pr create` is **idempotent**: an existing open PR for the same head/base is
@@ -72,31 +72,31 @@ none, deliberately.
 ### When CI is red
 
 ```bash
-fjx pr checks 42                 # which context failed, and its target URL
-fjx run list --limit 5           # find the run (numbers are index_in_repo)
-fjx run view 12132               # jobs and their statuses
-fjx run logs 12132 --job 15538 --tail 100
+fj pr checks 42                 # which context failed, and its target URL
+fj run list --limit 5           # find the run (numbers are index_in_repo)
+fj run view 12132               # jobs and their statuses
+fj run logs 12132 --job 15538 --tail 100
 ```
 
 `run logs` caps output at 200 KB by default and cuts on a line boundary — keep
 `--tail`/`--job` tight so a log dump does not swamp the context. After fixing,
-push and re-run `fjx pr checks 42 --wait`; do not re-merge blindly.
+push and re-run `fj pr checks 42 --wait`; do not re-merge blindly.
 
 ### Everything else
 
-- Issues: `fjx issue create|list|view|comment|close|reopen`. Numbering is
+- Issues: `fj issue create|list|view|comment|close|reopen`. Numbering is
   shared with PRs; `issue list` filters PRs out by default (`--type pulls|all`
   to change that), and `issue view` says so if the number is actually a PR.
-- Comments: `fjx pr comment 42 --body-file -` or `fjx issue comment 7 --body …`.
-- Anything not covered: `fjx api <METHOD> <path> [-d '<json>']` is a raw
+- Comments: `fj pr comment 42 --body-file -` or `fj issue comment 7 --body …`.
+- Anything not covered: `fj api <METHOD> <path> [-d '<json>']` is a raw
   passthrough that handles auth and maps status codes to the exit codes above.
 
 ```bash
-fjx api GET /repos/{owner}/{repo}/releases
-fjx api POST /repos/{owner}/{repo}/issues/7/comments -d '{"body":"…"}'
+fj api GET /repos/{owner}/{repo}/releases
+fj api POST /repos/{owner}/{repo}/issues/7/comments -d '{"body":"…"}'
 ```
 
-Only if `fjx api` cannot express it should you read `references/api/`.
+Only if `fj api` cannot express it should you read `references/api/`.
 
 ## Authoring Actions workflows
 
@@ -146,16 +146,16 @@ never send API calls there.
 
 ## Ground truth
 
-When `fjx` and a reference file disagree with the server, the server wins:
+When `fj` and a reference file disagree with the server, the server wins:
 
 ```bash
-fjx api GET /version
+fj api GET /version
 curl -s "$FORGEJO_URL/swagger.v1.json" -o /tmp/swagger.json   # 331 paths
 python3 -c "import json;d=json.load(open('/tmp/swagger.json'));\
 print(json.dumps(d['paths']['/repos/{owner}/{repo}/issues']['get'],indent=2))"
 ```
 
-If the server changes shape, `internal/fj/types.go` in the `fjx` repo is what
+If the server changes shape, `internal/fj/types.go` in the `fj` repo is what
 needs updating — and its wire types are worth re-diffing against the spec after
 a Forgejo upgrade.
 
@@ -166,5 +166,5 @@ forgejo/
 ├── SKILL.md
 └── references/
     ├── actions/     # authoring and debugging workflows (read as needed)
-    └── api/         # long-tail endpoint tables; only for `fjx api` work
+    └── api/         # long-tail endpoint tables; only for `fj api` work
 ```

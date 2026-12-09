@@ -1,8 +1,8 @@
 # Authentication and API conventions
 
-> Prefer `fjx` for operations (`fjx pr …`, `fjx issue …`, `fjx run …`). These
-> recipes are for the long tail that `fjx api` must reach, and for response
-> shapes. Do not hand-roll a call `fjx` already implements.
+> Prefer `fj` for operations (`fj pr …`, `fj issue …`, `fj run …`). These
+> recipes are for the long tail that `fj api` must reach, and for response
+> shapes. Do not hand-roll a call `fj` already implements.
 
 Forgejo's REST API is a superset of the Gitea 1.22 API. The reference instance runs
 **17.0.0+gitea-1.22.0**; the endpoint tables in this skill were assembled against
