@@ -1,11 +1,26 @@
 /**
- * Custom Footer Extension — v6 (Stages 1-7 + Upgrade A)
+ * Custom Footer Extension — v7 (streaming TPS)
  * Replaces pi's default footer with a custom layout:
  *   📂 <cwd>  🌳 <branch>  💬 <used>/<window>  🪙 <$cost>  ⏳ 2.1s (30t/s)    qwen/qwen3.6-35b-a3b • high
  *
- * Upgrade A: ⏳ shows total turn response time + wall-clock TPS.
- * Wall-clock TPS = new output tokens / full turn duration, capped at ~500 t/s.
- * Lower TPS relative to model baseline indicates context bloat is hurting performance.
+ * ⏳ shows the current (or last) prompt's wall-clock duration plus the model's
+ * raw generation speed: output tokens divided by streaming time only — per
+ * assistant message, from message_start to message_end, summed across the run.
+ * Tool execution, retry backoff, and queue waits are excluded, so TPS reflects
+ * model performance rather than how long tools happened to take. Lower TPS
+ * relative to the model baseline indicates context bloat hurting performance.
+ *
+ * While a message is still streaming, the in-flight token count is estimated
+ * from streamed delta text (chars / 3.5) because OpenAI-compatible providers
+ * report usage only in the final SSE chunk; at message_end the provider's
+ * authoritative usage.output replaces the estimate, so settled values are exact.
+ *
+ * Run boundaries: agent_start/agent_end fire per low-level run, and one prompt
+ * may spawn several runs (auto-retry, compaction retry, queued follow-ups,
+ * continuations). We therefore start the prompt clock on the first agent_start
+ * and accumulate until agent_settled, which is the final boundary (it also
+ * fires on abort). Per-message token/stream accumulation is immune to
+ * mid-run compaction dropping session entries.
  */
 
 import type { AssistantMessage } from "@mariozechner/pi-ai";
@@ -45,20 +60,23 @@ function tildePath(cwd: string): string {
 
 // ─── Data extractors ────────────────────────────────────────────────
 
-/** Sum output tokens from all assistant messages in entries. */
-function sumAssistantOutputTokens(entries: SessionEntry[]): number {
-  let total = 0;
+/** Sum input and output token counts across all assistant message entries.
+ *  Note: usage.input/usage.output are token counts; usage.cost.* are dollars. */
+function sumInputOutputTokens(entries: SessionEntry[]): { input: number; output: number } {
+  let input = 0;
+  let output = 0;
   for (const entry of entries) {
     if (
       entry.type === "message" &&
       entry.message.role === "assistant"
     ) {
-      total += (entry.message as AssistantMessage).usage.output;
+      const msg = entry.message as AssistantMessage;
+      input += msg.usage.input ?? 0;
+      output += msg.usage.output ?? 0;
     }
   }
-  return total;
+  return { input, output };
 }
-
 /** Sum session cost from all assistant message entries. */
 function sumCost(entries: SessionEntry[]): number {
   let total = 0;
@@ -70,97 +88,157 @@ function sumCost(entries: SessionEntry[]): number {
   return total;
 }
 
-/** Sum input tokens and output tokens across all assistant message entries. */
-function sumInputOutputTokens(entries: SessionEntry[]): { input: number; output: number } {
-  let input = 0;
-  let output = 0;
-  for (const entry of entries) {
-    if (entry.type === "message" && entry.message.role === "assistant") {
-      const msg = entry.message as AssistantMessage;
-      // Only LLM-generated messages carry per-million-rate cost data.
-      input += msg.usage.cost.input ?? 0;
-      output += msg.usage.cost.output ?? 0;
-    }
-  }
-  return { input, output };
-}
-
 /** Compute total cost given summed per-million token counts and model rates. */
 function computeCost({ inputTokens, outputTokens }: { inputTokens: number; outputTokens: number },
                      rates: { input: number; output: number }): number {
   return (inputTokens / 1_000_000) * rates.input + (outputTokens / 1_000_000) * rates.output;
 }
 
-// ─── Upgrade A: Turn-level timing ──────────────────────────────────
+// ─── Turn timing: wall-clock duration + streaming-only TPS ─────────
 
-/** Timestamp of the current agent turn start (milliseconds). */
-let requestStartMs: number | null = null;
+/** True while a low-level agent run is in progress. */
+let runActive = false;
 
-/** Captured at session_start, used to snapshot tokens at agent_start. */
-let cachedSessionManager: any = null;
+/** When the current prompt's first run started (ms). Not reset by subsequent
+ *  agent_start calls, so retries/continuations accumulate into one prompt. */
+let runStartMs: number | null = null;
 
-/** Output tokens already in session before this turn started. */
-let preTurnOutputTokens: number = 0;
+/** Start time of the currently-open assistant message stream (ms), if any. */
+let openMsgStartMs: number | null = null;
 
-/** Output tokens generated during the last turn. */
-let lastTurnOutputTokens: number | null = null;
+/** Streamed characters in the currently-open message, used to estimate its
+ *  token count live. Providers (e.g. OpenAI-compatible gateways) typically
+ *  report usage only in the final SSE chunk, so usage.output is 0 for most
+ *  of the stream; dividing frozen/zero token counts by growing streaming
+ *  time produced a fake "countdown". We estimate from delta text instead
+ *  and replace with the authoritative usage at message_end. */
+let openMsgChars = 0;
 
-/** Duration of the last turn in seconds, or null. */
+/** pi-ai's chars-per-token constant (utils/estimate.ts), for live estimates. */
+const CHARS_PER_TOKEN = 3.5;
+
+/** Output tokens generated by streamed assistant messages this prompt. */
+let runStreamTokens = 0;
+
+/** Streaming time (ms) accumulated across this prompt's assistant messages. */
+let runStreamMs = 0;
+
+/** Settled stats from the last completed prompt. */
 let lastResponseTimeSec: number | null = null;
-
-/** Tokens per second for the last turn (wall-clock), or null. */
 let lastTurnTPS: number | null = null;
+
+/** Minimum accumulated streaming time (ms) before TPS is considered meaningful. */
+const MIN_STREAM_MS = 500;
+
+/** Current prompt's live stats, or the last settled prompt's stats. */
+function getTurnStats(): { sec: number; tps: number | null } | null {
+  if (runActive && runStartMs != null) {
+    const now = Date.now();
+    const sec = (now - runStartMs) / 1000;
+    // Include the in-flight message's streaming time so far.
+    const streamMs = runStreamMs + (openMsgStartMs != null ? now - openMsgStartMs : 0);
+    const tokens = runStreamTokens + Math.ceil(openMsgChars / CHARS_PER_TOKEN);
+    const tps =
+      tokens > 0 && streamMs >= MIN_STREAM_MS
+        ? tokens / (streamMs / 1000)
+        : null;
+    return { sec, tps };
+  }
+  if (lastResponseTimeSec != null) {
+    return { sec: lastResponseTimeSec, tps: lastTurnTPS };
+  }
+  return null;
+}
 
 // ─── Extension ──────────────────────────────────────────────────────
 
 export default function (pi: ExtensionAPI) {
   let enabled = false;
 
-  // Track turn response time + TPS for Upgrade A
+  // ── Turn timing ───────────────────────────────────────────────────
+  // One prompt = one or more low-level runs; accumulate across them and
+  // finalize on agent_settled (the only true end-of-prompt boundary).
 
-  // agent_start fires once per prompt — marks the full turn boundary.
-  // Snapshot current total output tokens so we can compute delta at agent_end.
   pi.on("agent_start", () => {
-    requestStartMs = Date.now();
-    if (cachedSessionManager) {
-      preTurnOutputTokens = sumAssistantOutputTokens(cachedSessionManager.getEntries());
+    if (!runActive) {
+      runActive = true;
+      runStartMs = Date.now();
+      openMsgStartMs = null;
+      openMsgChars = 0;
+      runStreamTokens = 0;
+      runStreamMs = 0;
     }
   });
 
-  // agent_end fires after the entire turn is done.
-  pi.on("agent_end", async (_event, ctx) => {
-    if (requestStartMs == null) return;
-
-    const durationSec = (Date.now() - requestStartMs) / 1000;
-    requestStartMs = null;
-
-    // Delta output tokens = total now minus what was already there at agent_start.
-    // This correctly handles multi-step tool-use turns (each sub-turn is one
-    // agent_start/agent_end cycle).
-    const currentOutputTokens = sumAssistantOutputTokens(ctx.sessionManager.getEntries());
-    const turnOutputTokens = Math.max(0, currentOutputTokens - preTurnOutputTokens);
-
-    lastResponseTimeSec = durationSec;
-    lastTurnOutputTokens = turnOutputTokens;
-
-    // Wall-clock TPS: new output tokens / total turn time.
-    // Lower TPS relative to the model's baseline indicates context bloat is hurting performance.
-    if (turnOutputTokens > 0 && durationSec > 0.2) {
-      const rawTPS = turnOutputTokens / durationSec;
-      // Sanity cap: no real model exceeds ~500 t/s generation speed.
-      // Values above this indicate measurement noise (cache hits etc).
-      lastTurnTPS = Math.min(rawTPS, 500);
-    } else {
-      // Near-instant response or no tokens — TPS meaningless; show nothing
-      lastTurnTPS = null;
+  // Per-assistant-message streaming window: message_start → message_end
+  // covers model generation (including time-to-first-token) but excludes
+  // tool execution between turns.
+  pi.on("message_start", (event) => {
+    if (!runActive) return;
+    if (event.message.role === "assistant") {
+      openMsgStartMs = Date.now();
+      openMsgChars = 0;
     }
+  });
+
+  // Accumulate streamed delta text so live TPS tracks real generation.
+  // The provider's usage.output stays 0 until the final SSE chunk on
+  // OpenAI-compatible streams, so it cannot be used while streaming.
+  pi.on("message_update", (event) => {
+    if (!runActive || openMsgStartMs == null) return;
+    if (event.message.role !== "assistant") return;
+    const ev = event.assistantMessageEvent;
+    if (
+      ev?.type === "text_delta" ||
+      ev?.type === "thinking_delta" ||
+      ev?.type === "toolcall_delta"
+    ) {
+      openMsgChars += ev.delta.length;
+    }
+  });
+
+  pi.on("message_end", (event) => {
+    if (!runActive || openMsgStartMs == null) return;
+    if (event.message.role === "assistant") {
+      runStreamMs += Date.now() - openMsgStartMs;
+      runStreamTokens += (event.message as AssistantMessage).usage?.output ?? 0;
+    }
+    openMsgStartMs = null;
+    openMsgChars = 0;
+  });
+
+  pi.on("agent_settled", () => {
+    // Final boundary for the whole prompt; also fires on abort.
+    if (runStartMs == null) return;
+    if (runActive) {
+      const now = Date.now();
+      const streamMs = runStreamMs + (openMsgStartMs != null ? now - openMsgStartMs : 0);
+      const tokens = runStreamTokens + Math.ceil(openMsgChars / CHARS_PER_TOKEN);
+      lastResponseTimeSec = (now - runStartMs) / 1000;
+      lastTurnTPS =
+        tokens > 0 && streamMs >= MIN_STREAM_MS
+          ? tokens / (streamMs / 1000)
+          : null;
+    }
+    runActive = false;
+    runStartMs = null;
+    openMsgStartMs = null;
+    openMsgChars = 0;
   });
 
   // ── Session lifecycle ────────────────────────────────────────────
 
   pi.on("session_start", async (_event, ctx) => {
-    // Cache session manager reference for use in agent_start / agent_end
-    cachedSessionManager = ctx.sessionManager;
+    // Reset turn stats so a new/resumed session never shows stale numbers
+    // from the previous session.
+    runActive = false;
+    runStartMs = null;
+    openMsgStartMs = null;
+    openMsgChars = 0;
+    runStreamTokens = 0;
+    runStreamMs = 0;
+    lastResponseTimeSec = null;
+    lastTurnTPS = null;
     enabled = true;
     ctx.ui.setFooter((tui, theme, footerData) => {
       const unsub = footerData.onBranchChange(() => tui.requestRender());
@@ -221,11 +299,12 @@ export default function (pi: ExtensionAPI) {
             costItem = `🪙 $${totalCost.toFixed(2)} ($${modelRates.input.toFixed(1)} / $${modelRates.output.toFixed(1)})`;
           }
 
-          // 5. Turn response time + TPS (⏳) — Upgrade A
+          // 5. Turn response time + model generation speed (⏳)
           let timeItem: string;
-          if (lastResponseTimeSec != null) {
-            const tpsStr = lastTurnTPS != null ? ` (${lastTurnTPS.toFixed(0)}t/s)` : "";
-            timeItem = `⏳ ${formatDuration(lastResponseTimeSec)}${tpsStr}`;
+          const turnStats = getTurnStats();
+          if (turnStats) {
+            const tpsStr = turnStats.tps != null ? ` (${turnStats.tps.toFixed(0)}t/s)` : "";
+            timeItem = `⏳ ${formatDuration(turnStats.sec)}${tpsStr}`;
           } else {
             timeItem = `⏳ --`;
           }
