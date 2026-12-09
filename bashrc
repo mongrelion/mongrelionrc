@@ -273,3 +273,7 @@ complete -F _cli_bash_autocomplete notes
 harness
 fastfetch
 _init_ssh_agent
+
+# bun
+export BUN_INSTALL="$HOME/.bun"
+export PATH="$BUN_INSTALL/bin:$PATH"
