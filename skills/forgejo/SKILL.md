@@ -1,129 +1,163 @@
 ---
 name: forgejo
 description: >
-  Forgejo expert for self-hosted Git: Forgejo Actions CI/CD and the Forgejo REST API.
-  Actions track: workflow files (.forgejo/workflows), triggers, jobs, matrices,
-  containers, services, expressions and contexts, reusable workflows, custom actions,
-  artifacts, cache, secrets, OIDC, runner security, troubleshooting. API track: token
-  auth and scopes, pagination and errors, endpoint reference (repos, issues, PRs,
-  releases, git data, packages, notifications, admin, Actions runs/artifacts), models,
-  and curl recipes. Use when writing or debugging pipelines, automating a Forgejo
-  instance over HTTP (base URL from `$FORGEJO_URL` + `/api/v1`), or when a task spans both.
-  Covers the Forgejo v16 API plus v17 additions; the live instance runs v17.
+  Forgejo for self-hosted Git, in two tracks. Operations track: drive the
+  `fjx` CLI for pull requests, issues, and Actions runs/logs — create a PR,
+  wait for checks, merge the exact tested commit, comment, debug a red
+  pipeline. Authoring track: write and debug Forgejo Actions workflows in
+  .forgejo/workflows (triggers, jobs, matrices, containers, expressions,
+  reusable workflows, artifacts, secrets). Use whenever a task touches a
+  Forgejo repository's PRs, issues, CI, or workflow YAML. Instance base URL
+  from `$FORGEJO_URL`; `fjx` authenticates with `$FORGEJO_API_TOKEN`.
 allowed-tools: Bash, Read, Write, Edit
 metadata:
   color: orange
   emoji: ⚙️
-  vibe: CI/CD and the API that drives it — workflow YAML to HTTP.
+  vibe: ship it, but only when it's green.
 ---
 
 # Forgejo
 
-Forgejo has two very different surfaces. They share an instance and a token story, but
-almost nothing else:
+Two surfaces, two different jobs:
 
-| Track | Use for | Where |
-|-------|---------|-------|
-| **Actions** | Anything expressed as YAML in `.forgejo/workflows/` — CI pipelines, runners, artifacts | `references/actions/` |
-| **REST API** | Anything over HTTP under `/api/v1` — scripts, integrations, automation | `references/api/` |
+| Track | Use for | How |
+|-------|---------|-----|
+| **Operations** | PRs, issues, CI runs, logs | the `fjx` CLI |
+| **Authoring** | Workflow YAML in `.forgejo/workflows/` | read `references/actions/` |
 
-`SKILL.md` is the router. Read only the leaf file(s) a task needs.
+## Operating Forgejo: use `fjx`
 
-## Reference environment
+**Do not hand-roll `curl` for PR or issue operations.** `fjx` already encodes
+the token header, the base64 and pagination rules, the label-ID trap, the
+`Do` capitalisation, and — most importantly — the merge guard. It is installed
+and on `PATH`; run `fjx --help` or `fjx <command> --help` for exact flags.
+Never duplicate its interface from memory: ask it.
 
-| Thing | Value |
-|-------|-------|
-| Live instance | `$FORGEJO_URL` (required environment variable) |
-| Server version | `17.0.0+gitea-1.22.0` (`GET /api/v1/version`, 2026-10-23) |
-| API base | `$FORGEJO_URL/api/v1` |
-| Swagger UI | `$FORGEJO_URL/api/swagger` |
-| Raw OpenAPI spec | `$FORGEJO_URL/swagger.v1.json` |
-| Workflow directory | `.forgejo/workflows/` |
-| Default actions URL | `https://data.forgejo.org` (`DEFAULT_ACTIONS_URL`) |
-| Official actions | `https://code.forgejo.org/actions/` |
-| Documentation | `https://forgejo.org/docs/latest/` |
+### The PR transaction
 
-> **Required:** export `FORGEJO_URL` as the instance's base URL — no trailing slash and
-> no `/api/v1` suffix, e.g. `export FORGEJO_URL='https://forgejo.example.org'`. The
-> examples below assume it is set; there is no built-in default.
+This is the flow to follow when asked to open a PR, watch CI, and merge.
 
-> `$FORGEJO_URL` hosts **your** repositories and API. `data.forgejo.org` and
-> `code.forgejo.org` only host the official actions/workflows referenced from `uses:`.
-> Never send local-instance API calls to those hosts.
+```bash
+fjx pr create --title "…" --body-file - --base main   # prints "#42  <url>"
+fjx pr checks 42 --wait                              # exit 0 = green, 3 = not
+fjx pr merge 42 --when-green --method squash --delete-branch
+```
 
-## Actions track — task routing
+- `pr create` is **idempotent**: an existing open PR for the same head/base is
+  reused, not duplicated. Always pass `--body-file -` with a heredoc for
+  multi-line bodies.
+- `pr checks --wait` reads the base branch's branch protection to learn the
+  required contexts, so it waits for CI to *register* instead of mistaking an
+  empty status list for success. It also aborts if the branch moves mid-wait.
+- `pr merge --when-green` merges the **exact commit the gate evaluated**
+  (`head_commit_id`), so a push between check and merge fails with exit 4
+  instead of merging untested code.
+
+### Exit codes — branch on these, not on prose
+
+| Code | Meaning | What to do |
+|------|---------|------------|
+| 0 | success | continue |
+| 2 | usage error | fix the invocation; do not retry |
+| 3 | checks not green | read the logs, fix the cause |
+| 4 | conflict: not mergeable, head moved, PR closed | re-run `pr checks --wait`, then merge again |
+| 5 | forbidden (401/403/405/423) | a human or a different token must act |
+| 6 | timed out waiting for checks | report the slow context; do not merge |
+| 7 | transport or server error | retry once, then report |
+| 8 | not found | check the number and the `--repo` |
+
+Never merge on a non-zero exit. Never pass `--force`-style overrides; there are
+none, deliberately.
+
+### When CI is red
+
+```bash
+fjx pr checks 42                 # which context failed, and its target URL
+fjx run list --limit 5           # find the run (numbers are index_in_repo)
+fjx run view 12132               # jobs and their statuses
+fjx run logs 12132 --job 15538 --tail 100
+```
+
+`run logs` caps output at 200 KB by default and cuts on a line boundary — keep
+`--tail`/`--job` tight so a log dump does not swamp the context. After fixing,
+push and re-run `fjx pr checks 42 --wait`; do not re-merge blindly.
+
+### Everything else
+
+- Issues: `fjx issue create|list|view|comment|close|reopen`. Numbering is
+  shared with PRs; `issue list` filters PRs out by default (`--type pulls|all`
+  to change that), and `issue view` says so if the number is actually a PR.
+- Comments: `fjx pr comment 42 --body-file -` or `fjx issue comment 7 --body …`.
+- Anything not covered: `fjx api <METHOD> <path> [-d '<json>']` is a raw
+  passthrough that handles auth and maps status codes to the exit codes above.
+
+```bash
+fjx api GET /repos/{owner}/{repo}/releases
+fjx api POST /repos/{owner}/{repo}/issues/7/comments -d '{"body":"…"}'
+```
+
+Only if `fjx api` cannot express it should you read `references/api/`.
+
+## Authoring Actions workflows
+
+Workflows live in `.forgejo/workflows/` — never `.github/workflows/`. Local
+actions live in `.forgejo/actions/`.
 
 | Task | Read |
 |------|------|
-| Write a workflow; choose triggers; defaults, env, concurrency | `references/actions/workflows.md` |
+| File structure, triggers, defaults, env, concurrency | `references/actions/workflows.md` |
 | Job graph: `needs`, `if`, outputs, timeout, matrix, `runs-on` | `references/actions/jobs.md` |
 | Containers, sidecar services, volumes, registry credentials | `references/actions/containers-and-services.md` |
 | Step syntax: `run`, `shell`, `working-directory`, `continue-on-error` | `references/actions/steps.md` |
 | Expressions, functions, contexts, `forgejo.*`, `FORGEJO_*` | `references/actions/expressions-and-contexts.md` |
 | Reusable workflows, `workflow_call`, `workflow_dispatch` | `references/actions/reusable-workflows.md` |
-| Author a node/docker/composite action; pin action versions | `references/actions/custom-actions.md` |
-| Artifacts, cache, package registry, pre-commit validation | `references/actions/artifacts-cache-packages.md` |
+| Author a node/docker/composite action; pin versions | `references/actions/custom-actions.md` |
+| Artifacts, cache, packages, pre-commit validation | `references/actions/artifacts-cache-packages.md` |
 | Fork-PR permissions, secrets, OIDC, automatic token | `references/actions/security.md` |
 | A run fails; schema error; porting from GitHub Actions | `references/actions/troubleshooting.md` |
 | Start from a working pipeline | `references/actions/templates.md` |
 
-## REST API track — task routing
+Rules that still bite:
 
-| Task | Read |
-|------|------|
-| Auth header, PAT scopes, repo-scoped tokens, 2FA, sudo | `references/api/auth-and-conventions.md` |
-| Pagination, errors, base64, v16→v17 changes, deprecated ops | `references/api/auth-and-conventions.md` |
-| Repos, files, branches/tags/commits, releases, wiki, protections, packages | `references/api/endpoints-repos.md` |
-| Issues, labels, milestones, PRs, reviews, comments, notifications | `references/api/endpoints-issues-prs.md` |
-| Users, orgs, teams, activity feeds | `references/api/endpoints-users-orgs.md` |
-| Action runs/artifacts/logs/secrets/vars, admin, quota, federation | `references/api/endpoints-actions-admin.md` |
-| Field names, types, enums | `references/api/models.md` |
-| Ready-made curl recipes and traps | `references/api/examples.md` |
-
-## Cross-track tasks
-
-| Task | Read |
-|------|------|
-| Dispatch, watch, cancel, or re-run a workflow over HTTP | `references/api/endpoints-actions-admin.md` + `references/api/examples.md` |
-| Fetch run logs or download artifacts over HTTP | `references/api/endpoints-actions-admin.md` + `references/api/examples.md` |
-| Create commit statuses from an external CI | `references/api/endpoints-repos.md` + `references/api/examples.md` |
-| Choose between a PAT and the automatic `FORGEJO_TOKEN` | `references/actions/security.md` + `references/api/auth-and-conventions.md` |
-| Publish packages from CI | `references/actions/artifacts-cache-packages.md` + `references/api/examples.md` |
-| Manage Actions secrets/variables via API | `references/api/endpoints-actions-admin.md` |
-| Port a GitHub Actions workflow | `references/actions/troubleshooting.md` |
-
-## Golden rules
-
-1. Workflows live in `.forgejo/workflows/`, not `.github/workflows/`; local actions live
-   in `.forgejo/actions/`.
-2. Prefer fully qualified action URLs and pin by commit SHA:
+1. Pin actions by commit SHA with a fully qualified URL:
    `https://data.forgejo.org/actions/checkout@<sha>`.
-3. `pull_request` from a fork gets **no secrets** and a **read-only** `FORGEJO_TOKEN`.
-   Never check out and run untrusted PR code under `pull_request_target`.
-4. API tokens use `Authorization: token <PAT>` — `Bearer` is **not** accepted.
-5. API file writes are base64; updates/deletes require the blob `sha` from the last read.
-6. `{index}` is the repo-local issue/PR number; `{owner}`/`{repo}` are names, not IDs.
-7. Pagination is instance-capped (default 30, max 50 here). Pass `limit` and read
-   `X-Total-Count`.
-8. The Actions automatic token **cannot** push packages. Use a PAT with `write:package`.
-9. Don't guess API shapes — grep the live spec (below).
+2. `pull_request` from a fork gets **no secrets** and a read-only
+   `FORGEJO_TOKEN`. Never check out and run untrusted PR code under
+   `pull_request_target`.
+3. The automatic `FORGEJO_TOKEN` cannot push packages; use a PAT with
+   `write:package`.
+4. Skipped checks report `skipped`, not `success` — which is why the merge gate
+   treats `success` and `skipped` as green and nothing else.
+
+## Reference environment
+
+| Thing | Value |
+|-------|-------|
+| Base URL | `$FORGEJO_URL` (required; no trailing slash, no `/api/v1`) |
+| Token | `$FORGEJO_API_TOKEN`, sent as `Authorization: token <PAT>` |
+| API base | `$FORGEJO_URL/api/v1` |
+| Swagger | `$FORGEJO_URL/api/swagger`, raw spec at `/swagger.v1.json` |
+| Workflow dir | `.forgejo/workflows/` |
+| Docs | `https://forgejo.org/docs/latest/` |
+
+`$FORGEJO_URL` hosts **your** repositories. `data.forgejo.org` and
+`code.forgejo.org` only host the official actions referenced from `uses:` —
+never send API calls there.
 
 ## Ground truth
 
-The OpenAPI spec wins over any prose, including this skill:
+When `fjx` and a reference file disagree with the server, the server wins:
 
 ```bash
-curl -s "${FORGEJO_URL}/swagger.v1.json" -o /tmp/swagger.json
-curl -s "${FORGEJO_URL}/api/v1/version"
-
-# Inspect one operation exactly as the server defines it
-python3 -c "import json; d=json.load(open('/tmp/swagger.json')); \
-print(json.dumps(d['paths']['/repos/{owner}/{repo}/issues']['get'], indent=2))"
+fjx api GET /version
+curl -s "$FORGEJO_URL/swagger.v1.json" -o /tmp/swagger.json   # 331 paths
+python3 -c "import json;d=json.load(open('/tmp/swagger.json'));\
+print(json.dumps(d['paths']['/repos/{owner}/{repo}/issues']['get'],indent=2))"
 ```
 
-Live spec (2026-10-23): **331 paths / 512 operations / 248 models**. The endpoint tables
-were assembled against v16.0.4 (326/506/246); v17 additions are marked inline. When this
-skill and the spec disagree, the spec wins.
+If the server changes shape, `internal/fj/types.go` in the `fjx` repo is what
+needs updating — and its wire types are worth re-diffing against the spec after
+a Forgejo upgrade.
 
 ## File map
 
@@ -131,24 +165,6 @@ skill and the spec disagree, the spec wins.
 forgejo/
 ├── SKILL.md
 └── references/
-    ├── actions/
-    │   ├── workflows.md                  # file structure, triggers, defaults, env, concurrency
-    │   ├── jobs.md                       # needs/if/outputs/timeout/name/matrix
-    │   ├── containers-and-services.md    # container.*, services.*, volumes, registry creds
-    │   ├── steps.md                      # run/shell/cwd/id/if/uses/with/env/continue-on-error
-    │   ├── expressions-and-contexts.md   # ${{ }}, functions, contexts, forgejo.*, FORGEJO_*
-    │   ├── reusable-workflows.md         # workflow_call/workflow_dispatch, jobs.uses/with/secrets
-    │   ├── custom-actions.md             # action.yml: node, docker, composite; pinning
-    │   ├── artifacts-cache-packages.md   # artifacts, cache, package registry, pre-commit
-    │   ├── security.md                   # PR security, secrets, automatic token, OIDC
-    │   ├── troubleshooting.md            # schema errors, common issues, GH→Forgejo differences
-    │   └── templates.md                  # five copy-paste pipelines
-    └── api/
-        ├── auth-and-conventions.md       # auth, scopes, pagination, errors, version deltas
-        ├── endpoints-repos.md            # meta, repos, git data, contents, releases, wiki, packages
-        ├── endpoints-issues-prs.md       # issues, labels, milestones, PRs, reviews, notifications
-        ├── endpoints-users-orgs.md       # users, orgs, teams, activity feeds
-        ├── endpoints-actions-admin.md    # Actions runs/artifacts, admin, quota, federation
-        ├── models.md                     # data models + enums
-        └── examples.md                   # curl recipes + tips/traps
+    ├── actions/     # authoring and debugging workflows (read as needed)
+    └── api/         # long-tail endpoint tables; only for `fjx api` work
 ```

@@ -1,5 +1,9 @@
 # API endpoints: meta, repositories, git data, contents, releases, wiki, packages
 
+> Prefer `fjx` for operations (`fjx pr …`, `fjx issue …`, `fjx run …`). These
+> recipes are for the long tail that `fjx api` must reach, and for response
+> shapes. Do not hand-roll a call `fjx` already implements.
+
 All paths are relative to `/api/v1`. Auth is normally
 `Authorization: token $TOKEN`; see [`auth-and-conventions.md`](auth-and-conventions.md).
 

@@ -1,5 +1,9 @@
 # Worked examples and tips
 
+> Prefer `fjx` for operations (`fjx pr …`, `fjx issue …`, `fjx run …`). These
+> recipes are for the long tail that `fjx api` must reach, and for response
+> shapes. Do not hand-roll a call `fjx` already implements.
+
 All examples assume:
 
 ```bash
