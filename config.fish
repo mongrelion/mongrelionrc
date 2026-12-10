@@ -15,6 +15,7 @@ set -gx OPENSPEC_TELEMETRY 0
 set -gx DO_NOT_TRACK 1
 set -gx EDITOR vim
 set -gx CHROME_EXECUTABLE /usr/bin/chromium
+set -gx LANG en_US.UTF-8
 
 # Machine-local overrides; this file is not in the repo. It is the fish
 # counterpart of ~/.bashrc.local and is where a box says what kind of box it is
@@ -228,13 +229,15 @@ end
 
 _init_ssh_agent
 
-# opencode
+fish_add_path $HOME/.local/bin
 fish_add_path /home/carlos/.opencode/bin
+fish_add_path $HOME/.pi/agent/bin
 
 # Vi mode
 fish_vi_key_bindings
 
 # Aliases
+alias vim nvim
 alias lg "lazygit"
 alias serena "uvx --from git+https://github.com/oraios/serena serena"
 
